@@ -80,7 +80,7 @@ export default function CourtMap() {
                 return res.json();
             })
             .then(data => {
-                if (!Array.isArray(data)) throw new Error('Unexpected lobby response');
+                if (!Array.isArray(data)) throw new Error(' lobby response');
                 setLobbies(data);
                 setLobbiesError('');
             })
