@@ -1,13 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   AreaChart, Area, PieChart, Pie, Cell, Legend
 } from 'recharts';
-import { 
-    LayoutDashboard, CalendarCheck, DollarSign, MapPin, 
-    CheckCircle2, XCircle, ChevronLeft, Sun, Moon, Trash2
-} from 'lucide-react';
+import { Sun, Moon } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 
 // --- MOCK DATA FOR CHARTS ---
 const revenueData = [
@@ -48,7 +46,10 @@ function AdminDashboard() {
 
   const [courts, setCourts] = useState([]);
   const navigate = useNavigate();
-  const [user, setUser] = useState(null);
+  const [user] = useState(() => {
+    const loggedInUser = localStorage.getItem('courtsync_user');
+    return loggedInUser ? JSON.parse(loggedInUser) : null;
+  });
   const [isDarkMode, setIsDarkMode] = useState(false);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -61,35 +62,32 @@ function AdminDashboard() {
   });
 
   useEffect(() => {
-    const loggedInUser = localStorage.getItem('courtsync_user');
-    if (!loggedInUser) {
+    if (!user) {
       navigate('/login');
       return;
     }
 
-    const currentUser = JSON.parse(loggedInUser);
-    
+    const currentUser = user;
     if (currentUser.role !== 'admin') {
       navigate('/');
       return;
     }
-    setUser(currentUser);
 
-    fetch(`http://localhost/courtsync/api/get_admin_stats.php?user_id=${currentUser.id}&role=${currentUser.role}`)
+    apiFetch(`get_admin_stats?user_id=${currentUser.id}&role=${currentUser.role}`)
       .then(res => res.json())
       .then(data => setStats(data))
       .catch(err => console.error("Error fetching stats:", err));
 
-    fetch(`http://localhost/courtsync/api/get_courts.php?user_id=${currentUser.id}&role=${currentUser.role}`)
+    apiFetch(`get_courts?user_id=${currentUser.id}&role=${currentUser.role}`)
       .then(res => res.json())
       .then(data => setCourts(data))
       .catch(err => console.error("Error fetching courts:", err));
-  }, [navigate]);
+  }, [navigate, user]);
 
   const handleToggleMaintenance = (court_id, currentStatus) => {
     const newStatus = currentStatus === 'maintenance' ? 'active' : 'maintenance';
 
-    fetch('http://localhost/courtsync/api/toggle_court_status.php', {
+    apiFetch('toggle_court_status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ court_id: court_id, status: newStatus })
@@ -110,7 +108,7 @@ function AdminDashboard() {
       return;
     }
 
-    fetch('http://localhost/courtsync/api/update_booking_status.php', {
+    apiFetch('update_booking_status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ booking_id: bookingId, status: newStatus })
@@ -133,11 +131,40 @@ function AdminDashboard() {
       .catch(error => console.error('Error updating status:', error));
   };
 
+  const handleConfirmPayment = (booking) => {
+    if (!window.confirm(`Verify the ${booking.payment_method?.toUpperCase() || ''} transaction for reference ${booking.payment_reference} outside CourtSync before marking ₱${booking.amount} as received.`)) {
+      return;
+    }
+
+    apiFetch('confirm_booking_payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ booking_id: booking.booking_id })
+    })
+      .then(async response => {
+        const data = await response.json();
+        if (!response.ok || data.status !== 'success') {
+          throw new Error(data.message || `Request failed (${response.status}).`);
+        }
+        setStats(prevStats => ({
+          ...prevStats,
+          total_revenue: Number(prevStats.total_revenue) + Number(booking.amount),
+          recent_bookings: prevStats.recent_bookings.map(row =>
+            row.booking_id === booking.booking_id ? { ...row, payment_status: 'paid' } : row
+          )
+        }));
+      })
+      .catch(error => {
+        console.error('Payment confirmation failed:', error);
+        alert(error.message || 'Could not confirm payment. Please try again.');
+      });
+  };
+
   const handleAddSubmit = (e) => {
     e.preventDefault();
     const payload = { ...newCourt, owner_id: user.id };
 
-    fetch('http://localhost/courtsync/api/add_court.php', {
+    apiFetch('add_court', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -339,7 +366,7 @@ function AdminDashboard() {
                   <th className="p-4 font-black">Court</th>
                   <th className="p-4 font-black">Date</th>
                   <th className="p-4 font-black">Time</th>
-                  <th className="p-4 font-black">Status</th>
+                  <th className="p-4 font-black">Booking / payment</th>
                   <th className="p-4 font-black text-right">Actions</th>
                 </tr>
               </thead>
@@ -350,23 +377,34 @@ function AdminDashboard() {
                       <td className="p-4 font-bold">{row.player_name}</td>
                       <td className={`p-4 ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>{row.court_name}</td>
                       <td className={`p-4 ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>{row.date}</td>
-                      <td className={`p-4 ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>{row.start_time.slice(0, 5)}</td>
+                      <td className={`p-4 ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>{row.start_time?.slice(0, 5)} · ₱{row.amount}</td>
                       <td className="p-4">
-                        <span className={`px-3 py-1 rounded-full text-[10px] font-black tracking-widest uppercase transition-colors ${row.status.toLowerCase() === 'confirmed' ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' :
-                            row.status.toLowerCase() === 'cancelled' ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400' :
-                              'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400 animate-pulse'
-                          }`}>
-                          {row.status}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span className={`px-3 py-1 rounded-full text-[10px] font-black tracking-widest uppercase ${row.status.toLowerCase() === 'confirmed' ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' :
+                              row.status.toLowerCase() === 'cancelled' ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400' :
+                                'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
+                            }`}>
+                            Booking: {row.status}
+                          </span>
+                          <span className={`text-xs font-bold ${row.payment_status === 'paid' ? 'text-green-600' : 'text-amber-600'}`}>
+                            Payment: {row.payment_status === 'paid' ? 'Received' : 'Unpaid'}
+                          </span>
+                          {row.payment_reference && (
+                            <span className="text-xs text-gray-500">
+                              {row.payment_method?.toUpperCase()} ref: <span className="font-mono">{row.payment_reference}</span>
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-4 text-right">
+                        <div className="flex flex-col items-end gap-2">
                         {row.status.toUpperCase() === 'PENDING' ? (
                           <div className="flex justify-end gap-2">
                             <button
                               onClick={() => handleUpdateStatus(row.id || row.booking_id, 'CONFIRMED')}
                               className="bg-green-500 hover:bg-green-600 active:scale-90 text-white text-xs font-black px-3 py-1.5 rounded shadow-sm transition-all"
                             >
-                              Approve
+                              Confirm booking
                             </button>
                             <button
                               onClick={() => handleUpdateStatus(row.id || row.booking_id, 'CANCELLED')}
@@ -375,9 +413,16 @@ function AdminDashboard() {
                               Reject
                             </button>
                           </div>
-                        ) : (
-                          <span className={`text-xs font-bold italic ${isDarkMode ? 'text-gray-500' : 'text-gray-400'}`}>Locked</span>
+                        ) : null}
+                        {row.payment_status !== 'paid' && row.payment_reference && (
+                          <button
+                            onClick={() => handleConfirmPayment(row)}
+                            className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-black px-3 py-1.5 rounded shadow-sm transition-all"
+                          >
+                            Verify reference &amp; mark paid
+                          </button>
                         )}
+                        </div>
                       </td>
                     </tr>
                   ))

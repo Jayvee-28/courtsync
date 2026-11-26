@@ -1,0 +1,11 @@
+RewriteEngine On
+RewriteBase /courtsync/
+
+RewriteRule ^assets/(.*)$ dist/assets/$1 [L]
+RewriteRule ^favicon\.svg$ dist/favicon.svg [L]
+RewriteRule ^api/ - [L]
+RewriteRule ^$ dist/index.html [L]
+
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ dist/index.html [L]

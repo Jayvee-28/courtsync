@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
     User, Mail, Lock, ShieldAlert, HeartPulse, Phone, 
     Trophy, Medal, Flame, Moon, Sunrise, Wallet, 
-    CreditCard, Activity, Target, CheckCircle2 
+    CreditCard, Activity, CheckCircle2
 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 
 // --- Gamification Math (Moved outside as a pure function) ---
 const calculateLevel = (matches) => {
@@ -29,9 +30,12 @@ function Profile() {
   const [ewalletNumber, setEwalletNumber] = useState('');
   const [isWalletLinked, setIsWalletLinked] = useState(false);
 
-  const [user, setUser] = useState(null);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [user, setUser] = useState(() => {
+    const loggedInUser = localStorage.getItem('courtsync_user');
+    return loggedInUser ? JSON.parse(loggedInUser) : null;
+  });
+  const [name, setName] = useState(() => user?.name || '');
+  const [email, setEmail] = useState(() => user?.email || '');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
   const [status, setStatus] = useState('');
@@ -50,19 +54,14 @@ function Profile() {
   const playerStats = calculateLevel(stats.total);
 
   useEffect(() => {
-    const loggedInUser = localStorage.getItem('courtsync_user');
-    if (!loggedInUser) {
+    const userId = user?.id;
+    if (!userId) {
       navigate('/login');
       return;
     }
 
-    const parsedUser = JSON.parse(loggedInUser);
-    setUser(parsedUser);
-    setName(parsedUser.name);
-    if (parsedUser.email) setEmail(parsedUser.email);
-
     // Fetch booking history
-    fetch(`http://localhost/courtsync/api/get_user_bookings.php?user_id=${parsedUser.id}`)
+    apiFetch(`get_user_bookings?user_id=${userId}`)
       .then(response => response.json())
       .then(data => {
         if (Array.isArray(data)) {
@@ -85,13 +84,13 @@ function Profile() {
         }
       })
       .catch(error => console.error('Error fetching stats:', error));
-  }, [navigate]);
+  }, [navigate, user?.id]);
 
   const handleUpdate = (e) => {
     e.preventDefault();
     setMessage('Updating profile...');
 
-    fetch('http://localhost/courtsync/api/update_profile.php', {
+    apiFetch('update_profile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -111,6 +110,7 @@ function Profile() {
         setStatus(data.status);
         if (data.status === 'success') {
           localStorage.setItem('courtsync_user', JSON.stringify(data.user));
+          localStorage.setItem('courtsync_token', data.token);
           setUser(data.user);
           setPassword('');
         }

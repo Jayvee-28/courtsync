@@ -1,4 +1,3 @@
-import React from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 
 // Import all your pages
@@ -9,13 +8,17 @@ import MyBookings from './pages/MyBookings';
 import AdminDashboard from './pages/AdminDashboard';
 import Profile from './pages/Profile';
 import CourtMap from './pages/CourtMap';
-import ScanPass from './pages/ScanPass'; // <-- ADD THIS IMPORT
+import ScanPass from './pages/ScanPass';
 import CourtDetails from './pages/CourtDetails';
 import OwnerDashboard from './pages/OwnerDashboard';
+import CustomerSupport from './pages/CustomerSupport';
+import About from './pages/About';
+import SquadLobby from './pages/SquadLobby';
+import LobbyDetails from './pages/LobbyDetails';
 
 function App() {
   return (
-    <Router>
+    <Router basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
       <Routes>
         <Route path="/scan" element={<ScanPass />} />
         <Route path="/" element={<Home />} />
@@ -27,6 +30,12 @@ function App() {
         <Route path="/map" element={<CourtMap />} />
         <Route path="/court/:id" element={<CourtDetails />} />
         <Route path="/owner" element={<OwnerDashboard />} />
+        <Route path="/support" element={<CustomerSupport />} />
+        <Route path="/about" element={<About />} />
+        <Route path="/owner-dashboard" element={<OwnerDashboard />} />
+        <Route path="/lobby" element={<SquadLobby />} />
+        <Route path="/squad-lobby" element={<SquadLobby />} />
+        <Route path="/lobby/:id" element={<LobbyDetails />} />
       </Routes>
     </Router>
   );

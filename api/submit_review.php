@@ -1,31 +1,34 @@
 <?php
 header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: POST");
+header("Access-Control-Allow-Methods: POST, OPTIONS");
 header("Access-Control-Allow-Headers: Content-Type");
 header("Content-Type: application/json; charset=UTF-8");
-require 'db_connect.php';
 
-$data = json_decode(file_get_contents("php://input"));
+if ($_SERVER['REQUEST_METHOD'] == 'OPTIONS') {
+    http_response_code(200);
+    exit();
+}
 
-if (!empty($data->booking_id) && !empty($data->court_id) && !empty($data->user_id) && !empty($data->rating)) {
-    // Check if the user already reviewed this exact booking
-    $check = $pdo->prepare("SELECT id FROM reviews WHERE booking_id = ?");
-    $check->execute([$data->booking_id]);
-    
-    if($check->rowCount() > 0){
-        echo json_encode(["status" => "error", "message" => "You have already reviewed this match."]);
-        exit;
-    }
+try {
+    require 'db_connect.php';
+    $data = json_decode(file_get_contents("php://input"));
 
-    $query = "INSERT INTO reviews (booking_id, court_id, user_id, rating, comment) VALUES (?, ?, ?, ?, ?)";
-    $stmt = $pdo->prepare($query);
-    
-    if ($stmt->execute([$data->booking_id, $data->court_id, $data->user_id, $data->rating, $data->comment ?? ''])) {
-        echo json_encode(["status" => "success", "message" => "Thanks for your feedback! Review posted."]);
+    if (!empty($data->user_name) && !empty($data->rating) && !empty($data->comment)) {
+        $query = "INSERT INTO reviews (user_name, rating, comment) VALUES (?, ?, ?)";
+        $stmt = $pdo->prepare($query);
+        
+        if ($stmt->execute([$data->user_name, $data->rating, $data->comment])) {
+            echo json_encode(["status" => "success", "message" => "Review added successfully!"]);
+        } else {
+            echo json_encode(["status" => "error", "message" => "Database insertion failed."]);
+        }
     } else {
-        echo json_encode(["status" => "error", "message" => "Failed to submit review."]);
+        echo json_encode(["status" => "error", "message" => "Please fill in all fields."]);
     }
-} else {
-    echo json_encode(["status" => "error", "message" => "Missing rating data."]);
+} catch (PDOException $e) {
+    // This catches the fatal HTML error and turns it into safe JSON!
+    echo json_encode(["status" => "error", "message" => "SQL Error: " . $e->getMessage()]);
+} catch (Exception $e) {
+    echo json_encode(["status" => "error", "message" => "Server Error: " . $e->getMessage()]);
 }
 ?>

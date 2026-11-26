@@ -1,14 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { 
+    ArrowLeft, Ticket, Calendar as CalendarIcon, Clock, 
+    MapPin, CheckCircle2, AlertCircle
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
 
 function MyBookings() {
+  const [activeTab, setActiveTab] = useState('upcoming');
   const [bookings, setBookings] = useState([]);
-  const [user, setUser] = useState(null);
+  const [user] = useState(() => {
+    const loggedInUser = localStorage.getItem('courtsync_user');
+    return loggedInUser ? JSON.parse(loggedInUser) : null;
+  });
   const [isDarkMode, setIsDarkMode] = useState(false);
   const navigate = useNavigate();
 
   const fetchBookings = (userId) => {
-    fetch(`http://localhost/courtsync/api/get_user_bookings.php?user_id=${userId}`)
+    apiFetch(`get_user_bookings?user_id=${userId}`)
       .then(response => response.json())
       .then(data => {
         if (!data.error) setBookings(data);
@@ -16,22 +25,6 @@ function MyBookings() {
       .catch(error => console.error('Error fetching bookings:', error));
   };
 
-  const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
-  const [reviewData, setReviewData] = useState({ booking_id: '', court_id: '', rating: 5, comment: '' });
-
-  const handleReviewSubmit = (e) => {
-    e.preventDefault();
-    fetch('http://localhost/courtsync/api/submit_review.php', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...reviewData, user_id: user.id })
-    }).then(res => res.json()).then(data => {
-      alert(data.message);
-      setIsReviewModalOpen(false);
-    });
-  };
-
-  // Function to check if a booking is at least 24 hours away
   const canCancelBooking = (bookingDate, startTime) => {
     const bookingDateTime = new Date(`${bookingDate}T${startTime}`);
     const now = new Date();
@@ -40,19 +33,17 @@ function MyBookings() {
   };
 
   useEffect(() => {
-    const loggedInUser = localStorage.getItem('courtsync_user');
-    if (!loggedInUser) {
+    if (!user) {
       navigate('/login');
       return;
     }
-    const parsedUser = JSON.parse(loggedInUser);
-    setUser(parsedUser);
-    fetchBookings(parsedUser.id);
-  }, [navigate]);
+    fetchBookings(user.id);
+    window.scrollTo(0, 0);
+  }, [navigate, user]);
 
   const handleCancel = (booking_id) => {
     if (!window.confirm("Are you sure you want to cancel this reservation?")) return;
-    fetch('http://localhost/courtsync/api/cancel_booking.php', {
+    apiFetch('cancel_booking', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ booking_id: booking_id })
@@ -64,7 +55,7 @@ function MyBookings() {
       })
       .catch(error => console.error('Error canceling booking:', error));
   };
-  // PDF Ticket Generation Logic
+
   const printTicket = (booking) => {
     const printWindow = window.open('', '', 'width=800,height=600');
     printWindow.document.write(`
@@ -93,7 +84,7 @@ function MyBookings() {
             <div class="details">
               <p><strong>Location:</strong> ${booking.location}</p>
               <p><strong>Date:</strong> ${booking.date}</p>
-              <p><strong>Time:</strong> ${booking.start_time.slice(0, 5)} - ${booking.end_time.slice(0, 5)}</p>
+              <p><strong>Time:</strong> ${booking.start_time?.slice(0, 5)} - ${booking.end_time?.slice(0, 5)}</p>
               <p><strong>Status:</strong> ${booking.status.toUpperCase()}</p>
             </div>
             <div class="qr-code">
@@ -114,7 +105,6 @@ function MyBookings() {
     }, 750);
   };
 
-  // 1. Generate & Download .ics File (Apple Calendar / Outlook)
   const downloadICS = (booking) => {
     const startFormatted = `${booking.date.replace(/-/g, '')}T${booking.start_time.replace(/:/g, '')}`;
     const endFormatted = `${booking.date.replace(/-/g, '')}T${booking.end_time.replace(/:/g, '')}`;
@@ -143,7 +133,6 @@ function MyBookings() {
     document.body.removeChild(link);
   };
 
-  // 2. Direct Google Calendar Web Link
   const addToGoogleCalendar = (booking) => {
     const startFormatted = `${booking.date.replace(/-/g, '')}T${booking.start_time.replace(/:/g, '')}`;
     const endFormatted = `${booking.date.replace(/-/g, '')}T${booking.end_time.replace(/:/g, '')}`;
@@ -153,119 +142,185 @@ function MyBookings() {
     window.open(url, '_blank');
   };
 
-  // THE UI LAYOUT STARTS HERE
+  // Filter bookings based on active tab
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const upcomingBookings = bookings.filter(b => {
+      const bookingDate = new Date(b.date);
+      return bookingDate >= today && b.status !== 'cancelled';
+  });
+
+  const pastBookings = bookings.filter(b => {
+      const bookingDate = new Date(b.date);
+      return bookingDate < today || b.status === 'cancelled';
+  });
+
+  const bookingsToDisplay = activeTab === 'upcoming' ? upcomingBookings : pastBookings;
+
   return (
-    <div className={`min-h-screen flex flex-col transition-colors duration-500 ${isDarkMode ? 'bg-gray-900 text-gray-100' : 'bg-gray-100 text-gray-900'}`}>
-
-      <nav className="bg-blue-700 text-white p-4 shadow-md">
-        <div className="container mx-auto flex justify-between items-center">
-          <Link to="/" className="text-2xl font-bold tracking-wider">CourtSync</Link>
-          <div className="space-x-4 flex items-center">
-
-            {/* Dark Mode Toggle */}
-            <button
-              onClick={() => setIsDarkMode(!isDarkMode)}
-              className={`px-4 py-2 rounded-full transition duration-300 mr-4 font-bold ${isDarkMode ? 'bg-gray-800 text-yellow-300 hover:bg-gray-700' : 'bg-blue-600 text-white hover:bg-blue-800'}`}
-              title="Toggle Dark Mode"
-            >
-              {isDarkMode ? '☀️ Light' : '🌙 Dark'}
-            </button>
-
-            <Link to="/" className="hover:text-blue-200 font-medium mr-4">Find Courts</Link>
-            <Link to="/profile" className="font-medium mr-4 hover:text-blue-200 underline decoration-dashed underline-offset-4">
-              Welcome, {user?.name}!
-            </Link>
-          </div>
-        </div>
-      </nav>
-
-      {/* The rest of your <main> content goes down here... */}
-
-
-      <main className="container mx-auto mt-8 p-4 flex-grow">
-        <h2 className={`text-3xl font-bold mb-8 ${isDarkMode ? 'text-white' : 'text-gray-800'}`}>My Digital Tickets</h2>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-          {bookings.length > 0 ? (
-            bookings.map((booking) => (
-              <div key={booking.booking_id} className={`rounded-xl shadow-lg overflow-hidden border flex flex-col transition duration-300 ${isDarkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
-
-                <div className="bg-blue-800 p-4 text-white flex justify-between items-center">
-                  <h3 className="font-bold text-lg truncate">{booking.court_name}</h3>
-                  <span className={`text-xs px-2 py-1 rounded-full font-bold uppercase tracking-wider ${booking.status === 'confirmed' ? 'bg-green-500 text-white' :
-                    booking.status === 'cancelled' ? 'bg-red-500 text-white' : 'bg-yellow-400 text-yellow-900'
-                    }`}>
-                    {booking.status}
-                  </span>
+    <div className={`min-h-screen font-sans pb-24 transition-colors duration-500 ${isDarkMode ? 'bg-gray-900 text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
+        
+        {/* Simple Navbar for Bookings Page */}
+        <nav className={`sticky top-0 z-50 border-b ${isDarkMode ? 'bg-gray-900/90 border-gray-800' : 'bg-white/90 border-gray-200'} backdrop-blur-md`}>
+            <div className="container mx-auto px-6 py-4 flex items-center justify-between">
+                <Link to="/" className={`flex items-center gap-2 font-bold transition ${isDarkMode ? 'text-gray-400 hover:text-blue-400' : 'text-gray-500 hover:text-blue-600'}`}>
+                    <ArrowLeft className="w-5 h-5" /> Back to Home
+                </Link>
+                <span className="text-xl font-black tracking-tight text-blue-600">CourtSync</span>
+                <div className="flex items-center space-x-4">
+                    <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 transition">
+                        {isDarkMode ? '☀️' : '🌙'}
+                    </button>
                 </div>
+            </div>
+        </nav>
 
-                <div className="p-5 flex-grow">
-                  <div className="mb-4">
-                    <p className={`text-sm uppercase tracking-wide font-semibold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>Location</p>
-                    <p className={`font-medium ${isDarkMode ? 'text-gray-200' : 'text-gray-900'}`}>{booking.location}</p>
-                  </div>
+        <main className="container mx-auto px-6 pt-12 max-w-4xl">
+            <div className="mb-10">
+                <h1 className="text-4xl font-black tracking-tight mb-2 flex items-center gap-3">
+                    <Ticket className="w-10 h-10 text-blue-600" /> Digital Wallet
+                </h1>
+                <p className={`font-medium text-lg ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>Present your QR code at the venue desk for instant entry.</p>
+            </div>
 
-                  <div className={`grid grid-cols-2 gap-4 mb-4 border-t border-b py-4 ${isDarkMode ? 'border-gray-700' : 'border-gray-100'}`}>
-                    <div>
-                      <p className={`text-sm uppercase tracking-wide font-semibold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>Date</p>
-                      <p className={`font-bold ${isDarkMode ? 'text-gray-200' : 'text-gray-900'}`}>{booking.date}</p>
+            {/* Tabs */}
+            <div className={`flex space-x-2 mb-8 p-1.5 rounded-2xl w-fit ${isDarkMode ? 'bg-gray-800' : 'bg-gray-200/50'}`}>
+                <button 
+                    onClick={() => setActiveTab('upcoming')}
+                    className={`px-8 py-3 rounded-xl font-bold transition-all ${activeTab === 'upcoming' ? (isDarkMode ? 'bg-gray-700 text-blue-400 shadow-sm' : 'bg-white text-blue-600 shadow-sm') : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'}`}
+                >
+                    Upcoming Matches
+                </button>
+                <button 
+                    onClick={() => setActiveTab('past')}
+                    className={`px-8 py-3 rounded-xl font-bold transition-all ${activeTab === 'past' ? (isDarkMode ? 'bg-gray-700 text-white shadow-sm' : 'bg-white text-gray-900 shadow-sm') : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'}`}
+                >
+                    Past History
+                </button>
+            </div>
+
+            {/* Ticket Feed */}
+            <div className="space-y-8">
+                {bookingsToDisplay.length > 0 ? (
+                    bookingsToDisplay.map((booking) => (
+                        <div key={booking.booking_id} className={`rounded-[2rem] border shadow-lg overflow-hidden flex flex-col md:flex-row relative group transition-shadow duration-300 ${isDarkMode ? 'bg-gray-800 border-gray-700 hover:shadow-2xl hover:shadow-blue-900/20' : 'bg-white border-gray-200 hover:shadow-2xl'}`}>
+                            
+                            {/* Left Side: Venue Info */}
+                            <div className="md:w-2/3 p-8 flex flex-col justify-between relative">
+                                <div className="relative z-10">
+                                    <div className="flex justify-between items-start mb-6">
+                                        <span className={`px-3 py-1 font-black text-[10px] uppercase tracking-widest rounded-md ${isDarkMode ? 'bg-blue-900/50 text-blue-400' : 'bg-blue-100 text-blue-700'}`}>
+                                            Court Booking
+                                        </span>
+                                        <span className={`px-3 py-1 font-black text-[10px] uppercase tracking-widest rounded-md flex items-center gap-1 ${
+                                            booking.status === 'confirmed' ? 'bg-green-100 text-green-700' : 
+                                            booking.status === 'cancelled' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-600'
+                                        }`}>
+                                            <CheckCircle2 className="w-3 h-3" /> {booking.status}
+                                        </span>
+                                    </div>
+
+                                    <h2 className="text-3xl font-black tracking-tight mb-2 truncate">{booking.court_name}</h2>
+                                    <p className={`font-medium flex items-center gap-1.5 mb-8 ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                                        <MapPin className="w-4 h-4" /> {booking.location}
+                                    </p>
+
+                                    <div className={`grid grid-cols-2 gap-6 p-4 rounded-2xl border ${isDarkMode ? 'bg-gray-700/50 border-gray-600' : 'bg-gray-50 border-gray-100'}`}>
+                                        <div>
+                                            <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Date</p>
+                                            <p className="font-black flex items-center gap-2"><CalendarIcon className="w-4 h-4 text-blue-500" /> {booking.date}</p>
+                                        </div>
+                                        <div>
+                                            <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Time</p>
+                                            <p className="font-black flex items-center gap-2"><Clock className="w-4 h-4 text-blue-500" /> {booking.start_time?.slice(0, 5)} - {booking.end_time?.slice(0, 5)}</p>
+                                        </div>
+                                    </div>
+
+                                    <div className={`mt-4 p-4 rounded-2xl border ${isDarkMode ? 'bg-gray-700/50 border-gray-600' : 'bg-amber-50 border-amber-100'}`}>
+                                        <div className="flex items-center justify-between gap-3">
+                                            <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Manual payment status</p>
+                                            <span className={`text-xs font-black uppercase ${booking.payment_status === 'paid' ? 'text-green-600' : 'text-amber-700'}`}>
+                                                {booking.payment_status === 'paid' ? 'Received (staff verified)' : 'Unpaid — awaiting staff verification'}
+                                            </span>
+                                        </div>
+                                        {booking.payment_method && (
+                                            <p className="text-sm font-bold mt-2">
+                                                {booking.payment_method.toUpperCase()} reference: <span className="font-mono">{booking.payment_reference || 'Not provided'}</span>
+                                            </p>
+                                        )}
+                                        <p className="text-xs text-gray-500 mt-1">CourtSync does not process or verify payments automatically.</p>
+                                    </div>
+
+                                    <div className="flex gap-2 mt-6">
+                                        <button onClick={() => addToGoogleCalendar(booking)} className={`text-sm font-bold px-4 py-2 rounded-lg border transition ${isDarkMode ? 'border-gray-600 hover:bg-gray-700' : 'border-gray-200 hover:bg-gray-50'}`}>
+                                            Add to Google Calendar
+                                        </button>
+                                        <button onClick={() => downloadICS(booking)} className={`text-sm font-bold px-4 py-2 rounded-lg border transition ${isDarkMode ? 'border-gray-600 hover:bg-gray-700' : 'border-gray-200 hover:bg-gray-50'}`}>
+                                            Download .ICS
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Perforation Divider */}
+                            <div className={`hidden md:flex flex-col justify-between items-center relative border-l-2 border-dashed w-0 ${isDarkMode ? 'border-gray-700' : 'border-gray-200'}`}>
+                                <div className={`w-8 h-8 rounded-full absolute -top-4 -left-4 border-b ${isDarkMode ? 'bg-gray-900 border-gray-700' : 'bg-gray-50 border-gray-200'}`}></div>
+                                <div className={`w-8 h-8 rounded-full absolute -bottom-4 -left-4 border-t ${isDarkMode ? 'bg-gray-900 border-gray-700' : 'bg-gray-50 border-gray-200'}`}></div>
+                            </div>
+
+                            {/* Right Side: QR Code & Actions */}
+                            <div className="md:w-1/3 bg-gray-900 text-white p-8 flex flex-col items-center justify-center text-center relative overflow-hidden">
+                                <div className="absolute inset-0 -translate-x-full group-hover:animate-[shimmer_2s_infinite] bg-gradient-to-r from-transparent via-white/5 to-transparent skew-x-12"></div>
+                                
+                                <p className="text-gray-400 text-xs font-bold uppercase tracking-widest mb-1">Digital Ticket</p>
+                                <p className="font-mono text-lg font-black mb-6 tracking-wider text-blue-400">{booking.qr_code}</p>
+
+                                <div className={`p-3 rounded-2xl mb-6 shadow-xl ${booking.status === 'cancelled' ? 'opacity-30 bg-gray-800' : 'bg-white'}`}>
+                                    <img
+                                        src={`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${booking.qr_code}`}
+                                        alt="QR Code"
+                                        className="w-28 h-28 object-contain"
+                                    />
+                                </div>
+
+                                <div className="w-full flex flex-col gap-2 relative z-10">
+                                    <button
+                                        onClick={() => printTicket(booking)}
+                                        className="w-full bg-white text-gray-900 hover:bg-gray-200 font-black py-2.5 rounded-xl transition shadow-md text-sm"
+                                    >
+                                        Print PDF Ticket
+                                    </button>
+                                    
+                                    {booking.status === 'pending' && canCancelBooking(booking.date, booking.start_time) && (
+                                        <button
+                                            onClick={() => handleCancel(booking.booking_id)}
+                                            className="w-full bg-red-900/50 text-red-300 hover:bg-red-800 hover:text-white font-bold py-2.5 rounded-xl transition text-sm border border-red-800"
+                                        >
+                                            Cancel Booking
+                                        </button>
+                                    )}
+                                    {booking.status === 'pending' && !canCancelBooking(booking.date, booking.start_time) && (
+                                        <div className="w-full mt-2 py-2 text-center rounded-lg text-xs font-bold bg-gray-800 text-gray-500 border border-gray-700">
+                                            🔒 Under 24h (Locked)
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    ))
+                ) : (
+                    <div className={`py-20 text-center rounded-[2rem] border shadow-sm ${isDarkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+                        <AlertCircle className="w-12 h-12 text-gray-300 mx-auto mb-4" />
+                        <h3 className="text-2xl font-black mb-2">No {activeTab} bookings</h3>
+                        <p className={`font-medium ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>When you book a court, your digital entry passes will appear here.</p>
+                        <Link to="/" className="inline-block mt-6 px-8 py-3 bg-blue-600 text-white font-black rounded-xl hover:bg-blue-700 transition shadow-md">
+                            Find a Court
+                        </Link>
                     </div>
-                    <div>
-                      <p className={`text-sm uppercase tracking-wide font-semibold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>Time</p>
-                      <p className={`font-bold ${isDarkMode ? 'text-gray-200' : 'text-gray-900'}`}>{booking.start_time.slice(0, 5)} - {booking.end_time.slice(0, 5)}</p>
-                    </div>
-                  </div>
-
-                  {/* SMART AUTOMATION: 24-Hour Cancellation Lock */}
-                  {booking.status === 'pending' && (
-                    canCancelBooking(booking.date, booking.start_time) ? (
-                      <button
-                        onClick={() => handleCancel(booking.booking_id)}
-                        className={`w-full mt-2 font-bold py-2 rounded-lg transition ${isDarkMode ? 'bg-red-900 text-red-200 hover:bg-red-800' : 'bg-red-100 text-red-600 hover:bg-red-200'}`}
-                      >
-                        Cancel Reservation
-                      </button>
-                    ) : (
-                      <div className={`w-full mt-2 py-2 text-center rounded-lg text-sm font-bold ${isDarkMode ? 'bg-gray-700 text-red-400' : 'bg-gray-100 text-red-500'}`}>
-                        🔒 Cancellation Locked (Under 24h)
-                      </div>
-                    )
-                  )}
-                </div>
-
-                <div className={`p-4 border-t flex flex-col items-center justify-center ${isDarkMode ? 'bg-gray-900 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
-                  <p className={`text-xs mb-3 uppercase tracking-widest font-bold ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>Digital Ticket Code</p>
-
-                  <div className={`p-2 rounded-lg shadow-sm mb-2 border ${booking.status === 'cancelled' ? 'opacity-30' : ''} ${isDarkMode ? 'bg-gray-200 border-gray-600' : 'bg-white border-gray-200'}`}>
-                    <img
-                      src={`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${booking.qr_code}`}
-                      alt="Booking QR Code"
-                      className="w-32 h-32 object-contain"
-                    />
-                  </div>
-
-                  <p className="font-mono text-blue-500 font-bold tracking-widest text-sm mb-2">
-                    {booking.qr_code}
-                  </p>
-
-                  <button
-                    onClick={() => printTicket(booking)}
-                    className={`mt-2 flex items-center justify-center space-x-2 w-full font-bold py-2 px-4 rounded-lg transition shadow-sm ${isDarkMode ? 'bg-gray-700 text-white hover:bg-gray-600' : 'bg-gray-800 text-white hover:bg-gray-900'}`}
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                    </svg>
-                    <span>Download PDF</span>
-                  </button>
-                </div>
-
-              </div>
-            ))
-          ) : (
-            <p className={`text-lg col-span-full text-center mt-10 ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>You have no upcoming bookings.</p>
-          )}
-        </div>
-      </main>
+                )}
+            </div>
+        </main>
     </div>
   );
 }

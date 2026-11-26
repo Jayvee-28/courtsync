@@ -34,8 +34,14 @@ CREATE TABLE `bookings` (
   `date` date NOT NULL,
   `start_time` time NOT NULL,
   `end_time` time NOT NULL,
-  `status` enum('pending','confirmed','cancelled') DEFAULT 'pending',
+  `amount` decimal(10,2) NOT NULL DEFAULT 0.00,
+  `status` varchar(50) DEFAULT 'pending',
   `payment_status` enum('unpaid','paid') DEFAULT 'unpaid',
+  `payment_method` varchar(20) DEFAULT NULL,
+  `payment_reference` varchar(32) DEFAULT NULL,
+  `user_name` varchar(100) DEFAULT NULL,
+  `court_name` varchar(100) DEFAULT NULL,
+  `booking_date` date DEFAULT NULL,
   `qr_code` varchar(255) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -69,7 +75,18 @@ CREATE TABLE `courts` (
   `base_price` decimal(10,2) NOT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `image_url` varchar(255) DEFAULT 'https://images.unsplash.com/photo-1546519638-68e109498ffc?q=80&w=800&auto=format&fit=crop',
-  `status` varchar(20) DEFAULT 'active'
+  `status` varchar(20) DEFAULT 'active',
+  `description` text DEFAULT NULL,
+  `address` varchar(255) DEFAULT NULL,
+  `region` varchar(100) DEFAULT NULL,
+  `latitude` decimal(10,8) DEFAULT NULL,
+  `longitude` decimal(11,8) DEFAULT NULL,
+  `phone` varchar(20) DEFAULT NULL,
+  `amenities` longtext DEFAULT NULL,
+  `house_rules` text DEFAULT NULL,
+  `faqs` text DEFAULT NULL,
+  `cancellation_policy` varchar(50) DEFAULT NULL,
+  `qr_codes` longtext DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
@@ -150,11 +167,46 @@ INSERT INTO `public_games` (`id`, `booking_id`, `host_id`, `court_id`, `total_sp
 
 CREATE TABLE `reviews` (
   `id` int(11) NOT NULL,
-  `booking_id` int(11) NOT NULL,
-  `court_id` int(11) NOT NULL,
-  `user_id` int(11) NOT NULL,
+  `user_name` varchar(100) NOT NULL,
+  `user_role` varchar(50) DEFAULT 'VERIFIED PLAYER',
   `rating` int(11) NOT NULL CHECK (`rating` >= 1 and `rating` <= 5),
-  `comment` text DEFAULT NULL,
+  `comment` text NOT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `lobbies`
+--
+
+CREATE TABLE `lobbies` (
+  `lobby_id` int(11) NOT NULL,
+  `host_name` varchar(100) NOT NULL,
+  `sport_type` varchar(50) NOT NULL,
+  `location` varchar(255) NOT NULL,
+  `schedule_time` datetime NOT NULL,
+  `current_players` int(11) DEFAULT 1,
+  `max_players` int(11) NOT NULL,
+  `split_price` decimal(10,2) NOT NULL,
+  `status` enum('Open','Full','Completed') DEFAULT 'Open',
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `support_tickets`
+--
+
+CREATE TABLE `support_tickets` (
+  `id` int(11) NOT NULL,
+  `user_id` int(11) DEFAULT NULL,
+  `name` varchar(100) NOT NULL,
+  `email` varchar(100) NOT NULL,
+  `category` varchar(50) NOT NULL,
+  `message` text NOT NULL,
+  `status` varchar(20) DEFAULT 'open',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
@@ -220,6 +272,12 @@ ALTER TABLE `game_participants`
   ADD PRIMARY KEY (`id`);
 
 --
+-- Indexes for table `lobbies`
+--
+ALTER TABLE `lobbies`
+  ADD PRIMARY KEY (`lobby_id`);
+
+--
 -- Indexes for table `public_games`
 --
 ALTER TABLE `public_games`
@@ -230,6 +288,13 @@ ALTER TABLE `public_games`
 --
 ALTER TABLE `reviews`
   ADD PRIMARY KEY (`id`);
+
+--
+-- Indexes for table `support_tickets`
+--
+ALTER TABLE `support_tickets`
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `user_id` (`user_id`);
 
 --
 -- Indexes for table `users`
@@ -267,6 +332,12 @@ ALTER TABLE `game_participants`
   MODIFY `id` int(11) NOT NULL AUTO_INCREMENT;
 
 --
+-- AUTO_INCREMENT for table `lobbies`
+--
+ALTER TABLE `lobbies`
+  MODIFY `lobby_id` int(11) NOT NULL AUTO_INCREMENT;
+
+--
 -- AUTO_INCREMENT for table `public_games`
 --
 ALTER TABLE `public_games`
@@ -276,6 +347,12 @@ ALTER TABLE `public_games`
 -- AUTO_INCREMENT for table `reviews`
 --
 ALTER TABLE `reviews`
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT;
+
+--
+-- AUTO_INCREMENT for table `support_tickets`
+--
+ALTER TABLE `support_tickets`
   MODIFY `id` int(11) NOT NULL AUTO_INCREMENT;
 
 --

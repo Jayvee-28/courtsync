@@ -1,0 +1,4 @@
+ALTER TABLE support_tickets
+    MODIFY COLUMN user_id INT(11) NULL,
+    ADD COLUMN name VARCHAR(100) NULL,
+    ADD COLUMN email VARCHAR(100) NULL;

@@ -1,23 +1,33 @@
 <?php
-// These headers allow your React app (port 5173) to securely request data from XAMPP (port 80)
 header("Access-Control-Allow-Origin: *");
+header("Access-Control-Allow-Methods: GET, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type");
 header("Content-Type: application/json; charset=UTF-8");
 
-require 'db_connect.php';
+// Handle preflight requests
+if ($_SERVER['REQUEST_METHOD'] == 'OPTIONS') {
+    http_response_code(200);
+    exit();
+}
 
-// Fetch all available courts AND calculate the real average rating from the reviews table
-$query = "SELECT c.*, 
-          COALESCE(ROUND(AVG(r.rating), 1), 5.0) as rating, 
-          COUNT(r.id) as reviewsCount 
-          FROM courts c 
-          LEFT JOIN reviews r ON c.court_id = r.court_id 
-          GROUP BY c.court_id";
+try {
+    require 'db_connect.php';
 
-$stmt = $pdo->query($query);
+    // Fetch all courts (you can add WHERE status = 'active' here later if needed)
+    $query = "SELECT * FROM courts ORDER BY court_id DESC";
+    $stmt = $pdo->prepare($query);
+    $stmt->execute();
+    
+    $courts = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    
+    // Send the array of courts back to React
+    echo json_encode($courts);
 
-// Use FETCH_ASSOC to keep the JSON output clean
-$courts = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-// Send the data back as JSON
-echo json_encode($courts);
+} catch (PDOException $e) {
+    // If the database crashes, send the error as a safe JSON array containing the error message
+    // This prevents the "<br />" HTML crash in React!
+    echo json_encode([["error" => true, "message" => "SQL Error: " . $e->getMessage()]]);
+} catch (Exception $e) {
+    echo json_encode([["error" => true, "message" => "Server Error: " . $e->getMessage()]]);
+}
 ?>
