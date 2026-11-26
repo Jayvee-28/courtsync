@@ -15,9 +15,14 @@ const app = express();
 const port = Number(process.env.PORT || 3001);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
-const uploadDirectory = path.join(projectRoot, 'uploads');
+const uploadDirectory = process.env.VERCEL
+  ? path.join('/tmp', 'courtsync-uploads')
+  : path.join(projectRoot, 'uploads');
 const jwtSecret = process.env.JWT_SECRET;
-const assetBaseUrl = (process.env.PUBLIC_ASSET_BASE_URL || `http://localhost:${port}`).replace(/\/$/, '');
+const defaultAssetBaseUrl = process.env.VERCEL_URL
+  ? `https://${process.env.VERCEL_URL}`
+  : `http://localhost:${port}`;
+const assetBaseUrl = (process.env.PUBLIC_ASSET_BASE_URL || defaultAssetBaseUrl).replace(/\/$/, '');
 
 if (!jwtSecret || jwtSecret.length < 32) {
   throw new Error('JWT_SECRET must be set in .env to a private value of at least 32 characters.');
@@ -29,6 +34,7 @@ const allowedOrigins = (process.env.FRONTEND_ORIGINS || 'http://localhost,http:/
   .split(',')
   .map(origin => origin.trim())
   .filter(Boolean);
+if (process.env.VERCEL_URL) allowedOrigins.push(`https://${process.env.VERCEL_URL}`);
 
 app.use(cors({
   origin(origin, callback) {
@@ -1032,7 +1038,7 @@ app.use((error, _req, res, _next) => {
   return sendError(res, 'The server could not complete the request.', 500);
 });
 
-async function startServer() {
+export async function startServer() {
   try {
     await pool.query('SELECT 1');
     app.listen(port, () => {
@@ -1044,4 +1050,4 @@ async function startServer() {
   }
 }
 
-startServer();
+export default app;

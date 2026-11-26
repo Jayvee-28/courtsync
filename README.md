@@ -52,6 +52,17 @@ The Vite development server uses the Node API at `http://localhost:3001/api` by 
 
 The existing PHP files under `api/` are retained for reference but are no longer called by the frontend.
 
+### 4. Deploy the frontend and Node API to Vercel
+The repository includes `vercel.json` and a catch-all Node function in `api/[...path].js`. Import the repository into Vercel and deploy with the Vite framework, `npm run build`, and `dist` as the output directory (these are also set in `vercel.json`).
+
+Add these environment variables in the Vercel project settings:
+- `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` for a publicly reachable hosted MySQL database. The XAMPP database at `localhost` is not reachable from Vercel.
+- `JWT_SECRET`: a private random value at least 32 characters long.
+- `FRONTEND_ORIGINS`: the deployed frontend origin, such as `https://your-project.vercel.app`. Add any preview origins you need.
+- `VITE_API_BASE_URL=/api` (or leave it unset; the frontend defaults to the same-origin API).
+
+Vercel function storage is temporary. Court image uploads written during a request go to `/tmp` and are not durable across deployments or instances; use persistent object storage for production uploads. Keep `.env` local and never add credentials to the repository.
+
 **Manual payment note:** Checkout only records the selected GCash/Maya method and a reference number. It does not charge a wallet or verify a transaction. Users should only submit a reference after paying using payment instructions arranged with the venue. Bookings remain unpaid until an administrator verifies the transaction outside CourtSync and explicitly marks it received in the admin dashboard.
 
 **Squad lobby note:** A public lobby is created with a public court booking and becomes joinable after the host booking is confirmed and marked paid by an administrator. Players join or leave through the lobby details page. Any displayed player split is an estimate; payment between players and the host happens outside CourtSync.
