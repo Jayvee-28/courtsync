@@ -42,7 +42,14 @@ function Login() {
 
           setTimeout(() => {
             const bookingCourtId = location.state?.bookingCourtId;
-            navigate(bookingCourtId ? `/?book=${encodeURIComponent(bookingCourtId)}` : '/');
+            const destination = data.user.role === 'admin'
+              ? '/admin'
+              : data.user.role === 'owner'
+                ? '/owner-dashboard'
+                : bookingCourtId
+                  ? `/?book=${encodeURIComponent(bookingCourtId)}`
+                  : '/';
+            navigate(destination);
           }, 1000);
         } else {
           setIsLoading(false);

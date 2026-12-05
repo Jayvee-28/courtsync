@@ -1,17 +1,17 @@
 import { useCallback, useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import {
     Search, Map as MapIcon, LayoutGrid, Heart, Star,
     MapPin, Car, Lock, ShoppingBag, Moon, Sun, LogOut, User, Trash2,
-    X, Calendar, Clock, Users, Globe, Target, Monitor,
-    MessageSquare, CheckCircle2, Smartphone, Trophy, ArrowRight, TrendingUp,
+    X, Calendar, Clock, Users, Globe,
+    MessageSquare, CheckCircle2, Trophy, ArrowRight,
     Activity, BarChart3
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import PlayerNotifications from '../components/PlayerNotifications';
 
 function getManilaDateTime() {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -53,9 +53,6 @@ let DefaultIcon = L.icon({
 });
 L.Marker.prototype.options.icon = DefaultIcon;
 
-// FIXED: Added fallback string to prevent immediate crash if .env is missing
-const genAI = new GoogleGenerativeAI(import.meta.env.VITE_GEMINI_API_KEY || "missing_key");
-
 function Home() {
     // 1. STATE DECLARATIONS
 
@@ -73,6 +70,11 @@ function Home() {
         const loggedInUser = localStorage.getItem('courtsync_user');
         return loggedInUser ? JSON.parse(loggedInUser) : null;
     });
+    const [playerBookings, setPlayerBookings] = useState([]);
+    const [isPlayerBookingsLoading, setIsPlayerBookingsLoading] = useState(true);
+    const [playerBookingsError, setPlayerBookingsError] = useState('');
+    const [showAuthPrompt, setShowAuthPrompt] = useState(false);
+    const [guestBookingCourtId, setGuestBookingCourtId] = useState(null);
     const [isDarkMode, setIsDarkMode] = useState(false);
     const [favorites, setFavorites] = useState(() => {
         const savedFavorites = localStorage.getItem('courtsync_favorites');
@@ -80,8 +82,6 @@ function Home() {
     });
     const [sortOption, setSortOption] = useState('recommended');
     const [viewMode, setViewMode] = useState('grid');
-    const [isSearchingAI, setIsSearchingAI] = useState(false);
-
     const [isPublic, setIsPublic] = useState(false);
     const [openSpots, setOpenSpots] = useState(5);
     const [publicGames, setPublicGames] = useState([]);
@@ -121,75 +121,24 @@ function Home() {
 
     // 2. MODAL CONTROLLERS
     const openModal = useCallback((court) => {
-        if (!user) { alert("You must be logged in to book a court!"); navigate('/login'); return; }
+        if (!user) {
+            setGuestBookingCourtId(court.court_id);
+            setShowAuthPrompt(true);
+            return;
+        }
         setBookedSlots([]);
         setIsAvailabilityLoading(true);
         setAvailabilityError('');
         setSelectedSlot(null);
         setSelectedCourt(court);
         setIsModalOpen(true);
-    }, [navigate, user]);
+    }, [user]);
 
     const closeModal = () => {
         setIsModalOpen(false);
         setSelectedCourt(null);
         setPlayerCount(1); setIsPublic(false); setOpenSpots(5);
         setAddBall(false); setAddScoreboard(false); setAddReferee(false);
-    };
-
-    // 3. GEMINI SEARCH HANDLER
-    const handleGeminiSearch = async () => {
-        if (!searchQuery || !searchQuery.trim()) {
-            alert("Please type what you are looking for in the search bar first! (e.g., 'Cheap basketball court')");
-            return;
-        }
-
-        const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-        if (!apiKey) {
-            console.error("Missing VITE_GEMINI_API_KEY in .env");
-            alert("API Key not found. Please verify your .env file.");
-            return;
-        }
-
-        setIsSearchingAI(true);
-
-        try {
-            const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash-latest" });
-
-            const prompt = `
-                You are an AI booking concierge for CourtSync.
-                Available courts:
-                ${JSON.stringify(courts.map(c => ({ id: c.court_id, name: c.name, sport: c.sport_type, price: c.base_price, location: c.location })))}
-
-                User request: "${searchQuery}"
-
-                Identify the single best court matching the user's criteria.
-                Respond with ONLY the integer court id (for example: 3). If nothing matches, respond with 0.
-            `;
-
-            const result = await model.generateContent(prompt);
-            const responseText = result.response.text();
-
-            const idMatch = responseText.match(/\d+/);
-            const suggestedCourtId = idMatch ? parseInt(idMatch[0], 10) : 0;
-
-            if (suggestedCourtId > 0) {
-                const matchedCourt = courts.find(c => parseInt(c.court_id) === suggestedCourtId);
-                if (matchedCourt) {
-                    openModal(matchedCourt);
-                    setSearchQuery('');
-                } else {
-                    alert("Matched court ID was not found in the current listings.");
-                }
-            } else {
-                alert("No courts matched that description. Try different keywords!");
-            }
-        } catch (error) {
-            console.error("AI Search Failed:", error);
-            alert("AI search encountered an error. Check the console for details.");
-        } finally {
-            setIsSearchingAI(false);
-        }
     };
 
     useEffect(() => {
@@ -313,6 +262,30 @@ function Home() {
     }, []);
 
     useEffect(() => {
+        if (user?.role !== 'player') return undefined;
+
+        let isCurrent = true;
+        apiFetch(`get_user_bookings?user_id=${encodeURIComponent(user.id)}`)
+            .then(async response => {
+                if (!response.ok) throw new Error(`Request failed (${response.status}).`);
+                const data = await response.json();
+                if (!Array.isArray(data)) throw new Error('Unexpected bookings response.');
+                if (isCurrent) setPlayerBookings(data);
+            })
+            .catch(error => {
+                console.error('Could not load player bookings:', error);
+                if (isCurrent) setPlayerBookingsError('Your booking summary could not be loaded.');
+            })
+            .finally(() => {
+                if (isCurrent) setIsPlayerBookingsLoading(false);
+            });
+
+        return () => {
+            isCurrent = false;
+        };
+    }, [user?.id, user?.role]);
+
+    useEffect(() => {
         if (courts.length === 0) return;
 
         let isCurrent = true;
@@ -368,6 +341,17 @@ function Home() {
             console.error(err);
         }
     };
+
+    const handleReviewClick = () => {
+        if (!user) {
+            setGuestBookingCourtId(null);
+            setShowAuthPrompt(true);
+            return;
+        }
+        setNewReview(current => ({ ...current, user_name: user.name || current.user_name }));
+        setShowReviewForm(true);
+    };
+
     // 5. HELPER FUNCTIONS
     const scrollToCourts = () => {
         setViewMode('map');
@@ -404,7 +388,11 @@ function Home() {
     };
 
     const handleJoinGame = async (game) => {
-        if (!user) { alert("Please login first!"); navigate('/login'); return; }
+        if (!user) {
+            setGuestBookingCourtId(null);
+            setShowAuthPrompt(true);
+            return;
+        }
         const splitCost = Number(game.split_price ?? (game.amount / (game.total_spots + 1))).toFixed(2);
 
         if (!window.confirm(`Join this squad? The estimated split is ₱${splitCost}. Coordinate payment directly with the host; CourtSync does not collect it.`)) return;
@@ -532,6 +520,26 @@ function Home() {
 
     const pricing = calculateTotal();
     const categories = ['All', 'Favorites', 'Basketball', 'Badminton', 'Tennis', 'Volleyball', 'Pickleball'];
+    const upcomingBooking = playerBookings
+        .filter(booking => {
+            const status = String(booking.status || '').toLowerCase();
+            if (!['pending', 'confirmed', 'active'].includes(status)) return false;
+            const bookingDate = String(booking.date || '').slice(0, 10);
+            const startTime = String(booking.start_time || '').slice(0, 5);
+            if (!bookingDate || !startTime) return false;
+            const [hours, minutes] = startTime.split(':').map(Number);
+            const startMinutes = hours * 60 + minutes;
+            return bookingDate > manilaNow.date ||
+                (bookingDate === manilaNow.date && startMinutes > manilaNow.minutes);
+        })
+        .sort((a, b) => {
+            const first = `${a.date || ''} ${a.start_time || ''}`;
+            const second = `${b.date || ''} ${b.start_time || ''}`;
+            return first.localeCompare(second);
+        })[0];
+    const matchesPlayed = playerBookings.filter(booking =>
+        ['completed', 'attended'].includes(String(booking.status || '').toLowerCase())
+    ).length;
 
     return (
         <div className={`min-h-screen relative transition-colors duration-500 font-sans ${isDarkMode ? 'bg-gray-900 text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
@@ -564,6 +572,7 @@ function Home() {
 
                         {user ? (
                             <div className="flex items-center space-x-3">
+                                {user.role === 'player' && <PlayerNotifications darkMode={isDarkMode} />}
                                 <Link to="/profile" className="flex items-center space-x-2 text-sm font-bold bg-gray-100 dark:bg-gray-800 px-4 py-2 rounded-full hover:bg-gray-200 transition">
                                     <User className="w-4 h-4" />
                                     <span>{user.name}</span>
@@ -582,14 +591,91 @@ function Home() {
 
             {/* HERO SECTION */}
             <header className="pt-32 pb-16 px-6 lg:pt-40 lg:pb-24">
-                <div className="container mx-auto flex flex-col items-center text-center">
-                    <h1 className="text-5xl lg:text-7xl font-black tracking-tight mb-6 leading-tight">
-                        Elevate Your Game.<br />
-                        <span className="text-blue-600">Book Your Court Instantly.</span>
-                    </h1>
-                    <p className={`text-lg mb-10 max-w-2xl ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                        Precision sports management at your fingertips. Find available courts, secure your slot, and hit the ground running with real-time availability.
-                    </p>
+                <div className={`container mx-auto flex flex-col items-center ${user?.role === 'player' ? 'text-left' : 'text-center'}`}>
+                    {user?.role === 'player' ? (
+                        <div className={`mb-8 w-full max-w-6xl rounded-3xl border p-6 shadow-sm md:p-8 ${isDarkMode ? 'border-gray-700 bg-gray-800' : 'border-gray-100 bg-white'}`}>
+                            <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                                <div>
+                                    <p className="mb-2 text-xs font-black uppercase tracking-[0.2em] text-blue-600">Player dashboard</p>
+                                    <h1 className={`text-3xl font-black tracking-tight md:text-4xl ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                                        Welcome back, {user.name || 'Player'}
+                                    </h1>
+                                    <p className={`mt-2 font-medium ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                                        Find your next game and get back on court.
+                                    </p>
+                                </div>
+                                <Link
+                                    to="/my-bookings"
+                                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-gray-900 px-5 py-3 font-bold text-white transition hover:bg-black dark:bg-white dark:text-gray-900 dark:hover:bg-gray-100"
+                                >
+                                    <Calendar className="h-4 w-4" /> My Bookings
+                                </Link>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                                <div className={`rounded-2xl border p-5 ${isDarkMode ? 'border-gray-700 bg-gray-900/60' : 'border-blue-100 bg-blue-50/70'}`}>
+                                    <div className="mb-3 flex items-center gap-2 text-blue-600">
+                                        <Calendar className="h-4 w-4" />
+                                        <p className="text-xs font-black uppercase tracking-wider">Next upcoming booking</p>
+                                    </div>
+                                    {isPlayerBookingsLoading ? (
+                                        <p className="text-sm font-medium text-gray-500" role="status">Loading your bookings…</p>
+                                    ) : playerBookingsError ? (
+                                        <p className="text-sm font-medium text-red-500" role="alert">{playerBookingsError}</p>
+                                    ) : upcomingBooking ? (
+                                        <>
+                                            <p className={`truncate text-lg font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                                                {upcomingBooking.court_name || 'Court reservation'}
+                                            </p>
+                                            <p className="mt-1 text-sm font-medium text-gray-500">
+                                                {String(upcomingBooking.date).slice(0, 10)} · {String(upcomingBooking.start_time).slice(0, 5)}
+                                            </p>
+                                            <Link to="/my-bookings" className="mt-4 inline-flex items-center gap-2 text-sm font-black text-blue-600 hover:text-blue-700">
+                                                View QR Pass <ArrowRight className="h-4 w-4" />
+                                            </Link>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <p className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>No upcoming booking</p>
+                                            <button type="button" onClick={scrollToCourts} className="mt-4 text-sm font-black text-blue-600 hover:text-blue-700">
+                                                Find a court <ArrowRight className="ml-1 inline h-4 w-4" />
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+
+                                <div className={`rounded-2xl border p-5 ${isDarkMode ? 'border-gray-700 bg-gray-900/60' : 'border-purple-100 bg-purple-50/70'}`}>
+                                    <div className="mb-3 flex items-center gap-2 text-purple-600">
+                                        <Trophy className="h-4 w-4" />
+                                        <p className="text-xs font-black uppercase tracking-wider">Total matches played</p>
+                                    </div>
+                                    <p className={`text-3xl font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                                        {isPlayerBookingsLoading ? '—' : matchesPlayed}
+                                    </p>
+                                    <p className="mt-1 text-sm font-medium text-gray-500">Completed court bookings</p>
+                                </div>
+
+                                <div className={`rounded-2xl border p-5 ${isDarkMode ? 'border-gray-700 bg-gray-900/60' : 'border-rose-100 bg-rose-50/70'}`}>
+                                    <div className="mb-3 flex items-center gap-2 text-rose-600">
+                                        <Heart className="h-4 w-4" />
+                                        <p className="text-xs font-black uppercase tracking-wider">Saved courts</p>
+                                    </div>
+                                    <p className={`text-3xl font-black ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>{favorites.length}</p>
+                                    <p className="mt-1 text-sm font-medium text-gray-500">Your favorites, ready to book</p>
+                                </div>
+                            </div>
+                        </div>
+                    ) : (
+                        <>
+                            <h1 className="text-5xl lg:text-7xl font-black tracking-tight mb-6 leading-tight">
+                                Elevate Your Game.<br />
+                                <span className="text-blue-600">Book Your Court Instantly.</span>
+                            </h1>
+                            <p className={`text-lg mb-10 max-w-2xl ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                                Precision sports management at your fingertips. Find available courts, secure your slot, and hit the ground running with real-time availability.
+                            </p>
+                        </>
+                    )}
 
                     <div className={`w-full max-w-4xl p-2 rounded-2xl flex flex-col md:flex-row items-center gap-2 shadow-xl border ${isDarkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-100'}`}>
                         <div className="flex-1 flex items-center px-4 py-3 w-full">
@@ -616,14 +702,6 @@ function Home() {
                             </select>
                         </div>
                         <div className="flex w-full md:w-auto gap-2">
-                            <button
-                                type="button"
-                                onClick={handleGeminiSearch}
-                                disabled={isSearchingAI}
-                                className="flex-1 md:flex-none bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white px-5 py-4 rounded-xl font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:cursor-wait shadow-md"
-                            >
-                                {isSearchingAI ? 'Finding court...' : 'Ask AI'}
-                            </button>
                             <button
                                 onClick={scrollToCourts}
                                 className="flex-1 md:flex-none bg-gray-900 hover:bg-black dark:bg-white dark:text-gray-900 dark:hover:bg-gray-100 text-white px-6 py-4 rounded-xl font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-md"
@@ -835,22 +913,22 @@ function Home() {
                     </div>
                 )}
 
-                {/* 1. MATCH FINDER LIVE FEED CAROUSEL */}
-                <div className="mt-20 mb-8 pt-12 border-t border-gray-200 dark:border-gray-800">
-                    <div className="flex justify-between items-end mb-8">
+                {/* LIVE MATCH FINDER */}
+                <div className="py-16">
+                    <div className="mb-8">
                         <div>
-                            <h2 className={`text-3xl font-black ${isDarkMode ? 'text-white' : 'text-gray-900'} flex items-center gap-3 tracking-tight`}>
-                                <span className="relative flex h-3.5 w-3.5">
-                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                                    <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-red-500"></span>
+                            <h2 className={`text-3xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} flex items-center gap-3 tracking-tight`}>
+                                <span className="relative flex h-2.5 w-2.5">
+                                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-40"></span>
+                                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-blue-600"></span>
                                 </span>
                                 Live Match Finder
                             </h2>
-                            <p className={`text-sm mt-1.5 font-medium ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>Jump into an open game. No full squad needed.</p>
+                            <p className={`mt-1.5 text-sm font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Jump into an open game. No full squad needed.</p>
                         </div>
                     </div>
 
-                    <div className="flex gap-6 overflow-x-auto pb-8 scrollbar-hide snap-x" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+                    <div className={`flex gap-6 overflow-x-auto scrollbar-hide snap-x ${publicGames.length > 0 ? 'pb-8' : ''}`} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
                         {publicGames.length > 0 ? (
                             publicGames.map((game, idx) => {
                                 const court = courts.find(c => c.court_id === game.court_id) || { name: 'Unknown Court', base_price: 0, image_url: '', sport_type: 'Sport' };
@@ -903,71 +981,45 @@ function Home() {
                                 )
                             })
                         ) : (
-                            <div className={`relative w-full overflow-hidden py-24 rounded-[2rem] border flex flex-col items-center justify-center text-center transition-all ${isDarkMode ? 'border-gray-800 bg-gray-900/50' : 'border-gray-200 bg-white'}`}>
-
-                                {/* Animated Matchmaking Radar */}
-                                <div className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden">
-                                    <div className="absolute w-32 h-32 bg-blue-500/10 rounded-full animate-ping" style={{ animationDuration: '3s' }}></div>
-                                    <div className="absolute w-64 h-64 border border-blue-500/20 rounded-full animate-ping" style={{ animationDuration: '3s', animationDelay: '0.5s' }}></div>
-                                    <div className="absolute w-96 h-96 border border-blue-500/10 rounded-full animate-ping" style={{ animationDuration: '3s', animationDelay: '1s' }}></div>
-                                    <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_0%,rgba(0,0,0,0.02)_100%)] dark:bg-[radial-gradient(circle_at_center,transparent_0%,rgba(0,0,0,0.2)_100%)]"></div>
+                            <div className={`flex w-full flex-col gap-4 rounded-2xl border px-5 py-4 sm:flex-row sm:items-center sm:justify-between ${isDarkMode ? 'border-slate-700 bg-slate-900 text-slate-200' : 'border-slate-200/70 bg-white text-slate-700'}`}>
+                                <div className="flex min-w-0 items-center gap-3">
+                                    <span className="relative flex h-2.5 w-2.5 shrink-0">
+                                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-40"></span>
+                                        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-blue-600"></span>
+                                    </span>
+                                    <p className="text-sm font-medium sm:text-base">No open lobbies right now — book a court to start one</p>
                                 </div>
-
-                                {/* Floating Content */}
-                                <div className="relative z-10 flex flex-col items-center animate-fade-in-up">
-                                    <div className="w-20 h-20 bg-gradient-to-br from-blue-50 to-blue-100 dark:from-blue-900/40 dark:to-blue-800/20 rounded-full flex items-center justify-center mb-6 shadow-[0_0_40px_rgba(37,99,235,0.2)] border border-blue-200 dark:border-blue-800/50 relative">
-                                        <Target className="w-10 h-10 text-blue-600 animate-pulse relative z-10" />
-                                        <div className="absolute inset-0 rounded-full border-t-2 border-blue-500 animate-spin" style={{ animationDuration: '2s' }}></div>
-                                    </div>
-
-                                    <h3 className={`text-2xl font-black tracking-tight mb-3 ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
-                                        Scanning Lobbies...
-                                    </h3>
-
-                                    <p className={`font-medium max-w-sm mx-auto mb-8 px-4 ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                                        The servers are quiet. Be the matchmaker—book a court and open a public lobby to let others queue up into your squad.
-                                    </p>
-
-                                    <Link
-                                        to="/map?view=lobbies"
-                                        className="relative group bg-gray-900 dark:bg-white dark:text-gray-900 text-white px-8 py-4 rounded-xl font-black shadow-xl hover:scale-105 transition-all duration-300 flex items-center gap-3 overflow-hidden"
-                                    >
-                                        <div className="absolute inset-0 -translate-x-full 
-                                group-hover:animate-[shimmer_1.5s_infinite] bg-gradient-to-r from-transparent 
-                                via-white/20 to-transparent skew-x-12"></div>
-                                        <Monitor className="w-5 h-5 relative z-10" />
-                                        <span className="relative z-10">View Squad Lobbies</span>
-                                    </Link>
-                                </div>
+                                <Link
+                                    to="/map?view=lobbies"
+                                    className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-bold transition ${isDarkMode ? 'border-slate-600 text-slate-200 hover:bg-slate-800' : 'border-slate-300 text-slate-700 hover:border-slate-400 hover:bg-slate-50'}`}
+                                >
+                                    View Lobbies <ArrowRight className="h-4 w-4" />
+                                </Link>
                             </div>
                         )}
                     </div>
                 </div>
-                );
-
-
-                {/* LIVE COURT HEATMAP & PEAK HOURS */}
-                <div className="mt-16 mb-8 pt-12 border-t border-gray-200 dark:border-gray-800 relative">
+                {/* OPTIMAL BOOKING TIMES */}
+                <div className="py-16">
 
                     {/* HEADER SECTION (Title and Badge) */}
                     <div className="flex flex-col md:flex-row justify-between items-end mb-10 gap-4">
                         <div>
                             <div className="flex items-center gap-2 mb-2">
-                                <Activity className="w-5 h-5 text-orange-500 animate-pulse" />
-                                <span className={`text-sm font-black uppercase tracking-widest ${isDarkMode ? 'text-orange-400' : 'text-orange-600'}`}>Live Traffic Tracker</span>
+                                <Activity className="w-5 h-5 text-blue-600" />
+                                <span className={`text-sm font-black uppercase tracking-widest ${isDarkMode ? 'text-blue-400' : 'text-blue-600'}`}>Live Traffic Tracker</span>
                             </div>
-                            <h2 className={`text-3xl font-black tracking-tight ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                            <h2 className={`text-3xl font-black tracking-tight ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                                 Optimal Booking Times
                             </h2>
                         </div>
-                        <div className={`px-5 py-3 rounded-xl flex items-center gap-3 font-bold border ${isDarkMode ? 'bg-gray-800 border-gray-700 text-gray-300' : 'bg-white border-gray-100 shadow-sm text-gray-700'}`}>
+                        <div className={`flex items-center gap-3 rounded-xl border px-5 py-3 font-bold ${isDarkMode ? 'border-slate-700 bg-slate-900 text-slate-300' : 'border-slate-200/70 bg-white text-slate-600'}`}>
                             <BarChart3 className="w-5 h-5 text-blue-500" />
                             Based on 30-day historical data
                         </div>
-                    </div> {/* <-- THIS CLOSING DIV WAS IN THE WRONG PLACE */}
+                    </div>
 
-                    {/* THE ACTUAL GRAPH CONTAINER (Now properly below the header) */}
-                    <div className={`p-8 rounded-3xl border flex flex-col lg:flex-row gap-10 ${isDarkMode ? 'bg-gray-900 border-gray-800' : 'bg-white border-gray-100 shadow-xl shadow-gray-200/40'}`}>
+                    <div className={`flex flex-col gap-8 rounded-3xl border p-6 md:p-8 lg:flex-row lg:gap-10 ${isDarkMode ? 'border-slate-700 bg-slate-900' : 'border-slate-200/70 bg-white'}`}>
 
                         {/* Traffic Bars */}
                         <div className="flex-1 min-w-0">
@@ -996,7 +1048,7 @@ function Home() {
                                     <div key={slot.time} className="relative z-10 flex h-full flex-1 flex-col items-center group">
                                         <div className="flex w-full flex-1 items-end justify-center">
                                             <div
-                                                className={`w-full max-w-[40px] rounded-t-xl transition-all duration-300 group-hover:brightness-110 ${slot.isPeak ? 'bg-orange-500 shadow-[0_0_15px_rgba(249,115,22,0.4)]' : 'bg-blue-500'}`}
+                                                className={`w-full max-w-[40px] rounded-t-xl transition-all duration-300 group-hover:brightness-110 ${slot.isPeak ? 'bg-blue-600' : 'bg-blue-400'}`}
                                                 style={{ height: `${slot.traffic}%` }}
                                                 title={`${slot.traffic}% booked at ${slot.time}`}
                                             ></div>
@@ -1009,84 +1061,68 @@ function Home() {
                             </div>
                         </div>
 
-                        {/* Smart Recommendation Card */}
-                        <div className={`w-full lg:w-80 rounded-2xl p-6 border flex flex-col justify-center ${isDarkMode ? 'bg-gray-800 border-gray-700' : 'bg-[#f8fafc] border-blue-100'}`}>
-                            <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center mb-4 shrink-0">
-                                <TrendingUp className="w-5 h-5 text-blue-600" />
-                            </div>
-                            <h4 className={`text-lg font-black mb-2 ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>Smart Recommendation</h4>
-                            <p className={`text-sm leading-relaxed mb-6 font-medium ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>
-                                Avoid the 6 PM surge pricing. Book between <span className="text-emerald-500 font-bold">6 AM - 11 AM</span> to secure the base rate and guarantee locker availability.
-                            </p>
-                            <button onClick={scrollToCourts} className="w-full bg-[#0f172a] hover:bg-slate-800 text-white font-bold py-3 rounded-xl transition shadow-lg">
-                                Find Morning Slots
+                        <div className={`flex w-full flex-col justify-center rounded-2xl border p-6 lg:w-72 ${isDarkMode ? 'border-slate-700 bg-slate-800' : 'border-slate-200/70 bg-slate-50'}`}>
+                            <p className={`mb-2 text-xs font-bold uppercase tracking-wider ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Smart recommendation</p>
+                            <p className={`mb-5 text-2xl font-black tracking-tight ${isDarkMode ? 'text-blue-300' : 'text-blue-700'}`}>6 AM - 11 AM</p>
+                            <button onClick={scrollToCourts} className="w-full rounded-xl bg-slate-900 py-3 font-bold text-white transition hover:bg-slate-800">
+                                Find a morning slot
                             </button>
                         </div>
 
                     </div>
                 </div>
 
-                {/* COMMUNITY REVIEWS & HIGHLIGHTS */}
-                <div className="mt-20 pt-16 border-t border-gray-200 dark:border-gray-800 relative">
-                    <div className="flex flex-col md:flex-row justify-between items-end mb-12 gap-4">
+                {/* COMMUNITY REVIEWS */}
+                <div className="py-16">
+                    <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
                         <div>
-                            <div className="flex items-center gap-2 mb-3">
-                                <MessageSquare className="w-5 h-5 text-blue-600" />
-                                <span className={`text-sm font-black uppercase tracking-widest ${isDarkMode ? 'text-blue-400' : 'text-blue-600'}`}>The Word on the Court</span>
+                            <div className="mb-3 flex items-center gap-2">
+                                <MessageSquare className="h-4 w-4 text-blue-600" />
+                                <span className={`text-xs font-bold uppercase tracking-widest ${isDarkMode ? 'text-blue-400' : 'text-blue-600'}`}>The Word on the Court</span>
                             </div>
-                            <h2 className={`text-3xl md:text-4xl font-black tracking-tight ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
-                                Trusted by local ballers.
-                            </h2>
+                            <div className="flex flex-wrap items-center gap-3">
+                                <h2 className={`text-3xl font-black tracking-tight ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                                    Trusted by local ballers.
+                                </h2>
+                                <div className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-bold ${isDarkMode ? 'border-slate-700 bg-slate-900 text-slate-200' : 'border-slate-200/70 bg-white text-slate-700'}`}>
+                                    <Star className="h-4 w-4 fill-blue-600 text-blue-600" />
+                                    {Number(avgRating).toFixed(2)} / 5.0
+                                </div>
+                            </div>
                         </div>
-                        <div className="flex items-center gap-4">
-                            <div className={`px-4 py-2 rounded-xl flex items-center gap-2 font-bold ${isDarkMode ? 'bg-gray-800 text-gray-300' : 'bg-white text-gray-700 shadow-sm border border-gray-100'}`}>
-                                <Star className="w-5 h-5 text-yellow-500 fill-yellow-500" />
-                                {avgRating} / 5.0 Average Rating
-                            </div>
-
+                        {user && (
                             <button
-                                onClick={() => setShowReviewForm(true)}
-                                className="bg-blue-600 hover:bg-blue-500 text-white px-5 py-2 rounded-xl font-bold transition shadow-lg shadow-blue-900/20"
+                                onClick={handleReviewClick}
+                                className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
                             >
                                 Leave a Review
                             </button>
-                        </div>
+                        )}
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                        {reviews.length > 0 ? reviews.map((review, index) => {
-                            // Alternates avatar colors to match your original UI design
-                            const avatarColors = [
-                                'bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400',
-                                'bg-purple-100 dark:bg-purple-900/50 text-purple-600 dark:text-purple-400',
-                                'bg-green-100 dark:bg-green-900/50 text-green-600 dark:text-green-400'
-                            ];
-                            const currentAvatarColor = avatarColors[index % 3];
-
+                    <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+                        {reviews.length > 0 ? reviews.slice(0, 3).map((review, index) => {
+                            const authorName = String(review.user_name || 'Player').trim();
+                            const initials = authorName
+                                .split(/\s+/)
+                                .filter(Boolean)
+                                .slice(0, 2)
+                                .map(name => name.charAt(0).toUpperCase())
+                                .join('') || 'P';
                             return (
-                                <div key={index} className={`p-8 rounded-[2rem] transition-all duration-300 hover:-translate-y-2 hover:shadow-xl border ${isDarkMode ? 'bg-gray-800/50 border-gray-700' : 'bg-white border-gray-100 shadow-sm'}`}>
-                                    <div className="flex justify-between items-start mb-6">
-                                        <div className="flex gap-1">
-                                            {[...Array(5)].map((_, i) => (
-                                                <Star key={i} className={`w-4 h-4 ${i < review.rating ? 'text-yellow-400 fill-yellow-400' : 'text-gray-300 dark:text-gray-600 fill-current'}`} />
-                                            ))}
-                                        </div>
-                                        <span className="text-xs font-bold text-gray-400">
-                                            {new Date(review.created_at).toLocaleDateString()}
-                                        </span>
-                                    </div>
-                                    <p className={`text-lg font-medium mb-8 leading-relaxed ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>
-                                        "{review.comment}"
+                                <div key={`${review.created_at || authorName}-${index}`} className={`flex min-h-52 flex-col justify-between rounded-2xl border p-6 ${isDarkMode ? 'border-slate-700 bg-slate-900' : 'border-slate-200/70 bg-white'}`}>
+                                    <p className={`mb-7 text-base leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                                        “{review.comment}”
                                     </p>
-                                    <div className="flex items-center gap-4 mt-auto">
-                                        <div className={`w-12 h-12 rounded-full flex items-center justify-center font-black text-lg ${currentAvatarColor}`}>
-                                            {review.user_name.charAt(0).toUpperCase()}
+                                    <div className="flex items-center gap-3">
+                                        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${isDarkMode ? 'bg-slate-800 text-blue-300' : 'bg-blue-50 text-blue-700'}`}>
+                                            {initials}
                                         </div>
                                         <div>
-                                            <p className={`font-black flex items-center gap-1.5 ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
-                                                {review.user_name} <CheckCircle2 className="w-4 h-4 text-blue-500" />
+                                            <p className={`text-sm font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                                                {authorName}
                                             </p>
-                                            <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">{review.user_role || 'Verified Player'}</p>
+                                            <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Verified Player</p>
                                         </div>
                                     </div>
                                 </div>
@@ -1134,101 +1170,113 @@ function Home() {
                     )}
                 </div>
 
-                {/* 2. HOW IT WORKS (Animated Flow) */}
-                <div className="mt-24 mb-16 pt-16 border-t border-gray-200 dark:border-gray-800 relative">
-                    <div className="text-center mb-16 relative z-10">
-                        <h2 className={`text-4xl font-black tracking-tight mb-4 ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                {!user && (
+                    <>
+                {/* HOW IT WORKS */}
+                <div className="py-20">
+                    <div className="mb-12 text-center">
+                        <h2 className={`mb-4 text-3xl font-black tracking-tight md:text-4xl ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                             From Screen to <span className="text-blue-600">Court</span> in Seconds.
                         </h2>
-                        <p className={`text-lg font-medium max-w-2xl mx-auto ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                            We eliminated the phone calls, the double-bookings, and the waiting in line. Here is how CourtSync gets you playing faster.
+                        <p className={`mx-auto max-w-2xl font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                            Three simple steps from finding your court to game time.
                         </p>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-8 relative z-10">
-                        <div className={`group p-8 rounded-[2rem] transition-all duration-500 hover:-translate-y-3 hover:shadow-2xl border ${isDarkMode ? 'bg-gray-800 border-gray-700 hover:shadow-blue-900/20' : 'bg-white border-gray-100 hover:shadow-blue-500/10'}`}>
-                            <div className="w-16 h-16 rounded-2xl bg-blue-50 dark:bg-gray-700 flex items-center justify-center mb-6 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-500">
-                                <Search className="w-8 h-8 text-blue-600" />
-                            </div>
-                            <h3 className="text-2xl font-black mb-3">1. Find Your Arena</h3>
-                            <p className={`font-medium leading-relaxed ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                                Browse live availability across top-rated local facilities. Use our AI Concierge to find exactly what you need.
+                    <div className="grid grid-cols-1 gap-8 md:grid-cols-3">
+                        <div className="px-4 py-6 md:px-8">
+                            <p className={`mb-4 text-4xl font-black tracking-tight ${isDarkMode ? 'text-slate-700' : 'text-slate-200'}`}>01</p>
+                            <h3 className={`mb-2 text-xl font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Find Your Arena</h3>
+                            <p className={`max-w-xs leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Browse nearby courts and check live availability.
                             </p>
                         </div>
-
-                        <div className={`group p-8 rounded-[2rem] transition-all duration-500 hover:-translate-y-3 hover:shadow-2xl border ${isDarkMode ? 'bg-gray-800 border-gray-700 hover:shadow-purple-900/20' : 'bg-white border-gray-100 hover:shadow-purple-500/10'}`}>
-                            <div className="w-16 h-16 rounded-2xl bg-purple-50 dark:bg-gray-700 flex items-center justify-center mb-6 group-hover:scale-110 group-hover:-rotate-3 transition-transform duration-500">
-                                <Smartphone className="w-8 h-8 text-purple-600" />
-                            </div>
-                            <h3 className="text-2xl font-black mb-3">2. Instant Booking</h3>
-                            <p className={`font-medium leading-relaxed ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                                Lock in your slot instantly. Pay securely via GCash or Maya and receive your digital QR entry pass right on your phone.
+                        <div className="px-4 py-6 md:px-8">
+                            <p className={`mb-4 text-4xl font-black tracking-tight ${isDarkMode ? 'text-slate-700' : 'text-slate-200'}`}>02</p>
+                            <h3 className={`mb-2 text-xl font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Instant Booking</h3>
+                            <p className={`max-w-xs leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Choose a time, book instantly, and get your QR pass.
                             </p>
                         </div>
-
-                        <div className={`group p-8 rounded-[2rem] transition-all duration-500 hover:-translate-y-3 hover:shadow-2xl border ${isDarkMode ? 'bg-gray-800 border-gray-700 hover:shadow-green-900/20' : 'bg-white border-gray-100 hover:shadow-green-500/10'}`}>
-                            <div className="w-16 h-16 rounded-2xl bg-green-50 dark:bg-gray-700 flex items-center justify-center mb-6 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-500">
-                                <Trophy className="w-8 h-8 text-green-600" />
-                            </div>
-                            <h3 className="text-2xl font-black mb-3">3. Play & Dominate</h3>
-                            <p className={`font-medium leading-relaxed ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                                Scan your pass at the venue and hit the court. Invite friends, split the cost, and track your match history.
+                        <div className="px-4 py-6 md:px-8">
+                            <p className={`mb-4 text-4xl font-black tracking-tight ${isDarkMode ? 'text-slate-700' : 'text-slate-200'}`}>03</p>
+                            <h3 className={`mb-2 text-xl font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Play &amp; Dominate</h3>
+                            <p className={`max-w-xs leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                                Show up, scan your pass, and get in the game.
                             </p>
                         </div>
                     </div>
                 </div>
 
-                {/* 3. FACILITY PARTNER CTA BANNER */}
-                <div className="mt-8 mb-16 relative overflow-hidden rounded-[2.5rem] shadow-2xl group">
-                    <div className="absolute inset-0 bg-gray-900 z-0"></div>
-                    <div className="absolute -top-40 -right-40 w-96 h-96 bg-blue-600 rounded-full mix-blend-multiply filter blur-[128px] opacity-70 group-hover:opacity-100 transition-opacity duration-700 animate-blob"></div>
-                    <div className="absolute -bottom-40 -left-40 w-96 h-96 bg-purple-600 rounded-full mix-blend-multiply filter blur-[128px] opacity-70 group-hover:opacity-100 transition-opacity duration-700 animate-blob animation-delay-2000"></div>
-
-                    <div className="relative z-10 px-8 py-16 md:py-20 md:px-16 flex flex-col md:flex-row items-center justify-between gap-10">
-                        <div className="flex-1 text-center md:text-left">
-                            <h2 className="text-3xl md:text-5xl font-black text-white mb-6 tracking-tight leading-tight">
-                                Own a sports facility? <br />
-                                <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-400">
-                                    Sync it with the city.
-                                </span>
+                {/* FACILITY PARTNER CTA */}
+                <div className="pb-16">
+                    <div className="flex flex-col gap-7 rounded-3xl bg-slate-900 px-6 py-8 text-white md:flex-row md:items-center md:justify-between md:px-10 md:py-10">
+                        <div>
+                            <h2 className="mb-5 text-2xl font-black tracking-tight md:text-3xl">
+                                Own a sports facility? Partner with CourtSync.
                             </h2>
-                            <ul className="space-y-3 mb-8 text-gray-300 font-medium flex flex-col items-center md:items-start">
-                                <li className="flex items-center gap-3"><CheckCircle2 className="w-5 h-5 text-blue-400" /> 100% automated booking & payments</li>
-                                <li className="flex items-center gap-3"><TrendingUp className="w-5 h-5 text-purple-400" /> AI-powered peak hour forecasting</li>
-                                <li className="flex items-center gap-3"><CheckCircle2 className="w-5 h-5 text-green-400" /> Eliminate no-shows and idle courts</li>
-                            </ul>
-                            <Link to="/owner-dashboard" className="inline-flex items-center gap-2 bg-white text-gray-900 px-8 py-4 rounded-xl font-black hover:bg-gray-100 hover:scale-105 transition-all duration-300 shadow-[0_0_40px_rgba(255,255,255,0.3)]">
-                                Partner with Us <ArrowRight className="w-5 h-5" />
+                            <div className="flex flex-wrap gap-x-6 gap-y-3 text-sm font-medium text-slate-300">
+                                <span className="inline-flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-400" /> Automated booking</span>
+                                <span className="inline-flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-400" /> AI forecasting</span>
+                                <span className="inline-flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-blue-400" /> Zero no-shows</span>
+                            </div>
+                        </div>
+                        <Link
+                            to="/owner-dashboard"
+                            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-6 py-3.5 font-bold text-slate-900 transition hover:bg-slate-100"
+                        >
+                            Partner with Us <ArrowRight className="h-4 w-4" />
+                        </Link>
+                    </div>
+                </div>
+                    </>
+                )}
+            </main >
+
+            {showAuthPrompt && (
+                <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="guest-auth-title"
+                        className={`relative w-full max-w-md rounded-3xl border p-8 shadow-2xl ${isDarkMode ? 'border-gray-700 bg-gray-900 text-white' : 'border-gray-100 bg-white text-gray-900'}`}
+                    >
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowAuthPrompt(false);
+                                setGuestBookingCourtId(null);
+                            }}
+                            aria-label="Close sign-in prompt"
+                            className="absolute right-5 top-5 rounded-full p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-gray-800 dark:hover:text-white"
+                        >
+                            <X className="h-5 w-5" />
+                        </button>
+                        <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-400">
+                            <User className="h-6 w-6" />
+                        </div>
+                        <h2 id="guest-auth-title" className="mb-2 text-2xl font-black">Join the game</h2>
+                        <p className={`mb-7 text-sm leading-relaxed ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                            Log in or create a free CourtSync account to book a court or leave a review.
+                        </p>
+                        <div className="grid grid-cols-2 gap-3">
+                            <Link
+                                to="/login"
+                                state={guestBookingCourtId ? { bookingCourtId: guestBookingCourtId } : undefined}
+                                className="rounded-xl bg-blue-600 px-4 py-3 text-center font-black text-white transition hover:bg-blue-700"
+                            >
+                                Log In
+                            </Link>
+                            <Link
+                                to="/register"
+                                className={`rounded-xl border px-4 py-3 text-center font-black transition ${isDarkMode ? 'border-gray-700 text-gray-200 hover:bg-gray-800' : 'border-gray-200 text-gray-800 hover:bg-gray-50'}`}
+                            >
+                                Sign Up
                             </Link>
                         </div>
-
-                        <div className="hidden lg:block relative w-[400px] h-[300px] perspective-1000">
-                            <div className="absolute inset-0 bg-white/10 border border-white/20 backdrop-blur-md rounded-2xl p-6 shadow-2xl transform rotate-y-[-15deg] rotate-x-[5deg] group-hover:rotate-y-0 group-hover:rotate-x-0 transition-transform duration-700 ease-out">
-                                <div className="flex justify-between items-center mb-6 border-b border-white/10 pb-4">
-                                    <div className="w-24 h-4 bg-white/20 rounded-full animate-pulse"></div>
-                                    <div className="w-8 h-8 bg-green-400/20 rounded-full flex items-center justify-center"><TrendingUp className="w-4 h-4 text-green-400" /></div>
-                                </div>
-                                <div className="space-y-4">
-                                    <div className="h-16 bg-gradient-to-r from-blue-500/20 to-transparent rounded-lg flex items-center px-4">
-                                        <div className="w-10 h-10 bg-blue-500/30 rounded-lg mr-4"></div>
-                                        <div>
-                                            <div className="w-32 h-3 bg-white/40 rounded-full mb-2"></div>
-                                            <div className="w-20 h-2 bg-white/20 rounded-full"></div>
-                                        </div>
-                                    </div>
-                                    <div className="h-16 bg-gradient-to-r from-purple-500/20 to-transparent rounded-lg flex items-center px-4">
-                                        <div className="w-10 h-10 bg-purple-500/30 rounded-lg mr-4"></div>
-                                        <div>
-                                            <div className="w-40 h-3 bg-white/40 rounded-full mb-2"></div>
-                                            <div className="w-24 h-2 bg-white/20 rounded-full"></div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
                     </div>
                 </div>
-            </main >
+            )}
 
             {/* BOOKING MODAL */}
             {

@@ -5,6 +5,98 @@ import {
     MapPin, CheckCircle2, AlertCircle
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import PlayerNotifications from '../components/PlayerNotifications';
+
+function getPaymentSummary(booking) {
+  const status = String(booking.status || 'pending').toLowerCase();
+  const isPaid = String(booking.payment_status || 'unpaid').toLowerCase() === 'paid';
+
+  if (isPaid && ['cancelled', 'canceled'].includes(status)) {
+    return {
+      label: 'Payment received — contact the facility about a refund',
+      textClass: 'text-red-600',
+    };
+  }
+  if (isPaid && status === 'pending') {
+    return {
+      label: 'Payment verified — awaiting facility confirmation',
+      textClass: 'text-blue-600',
+    };
+  }
+  if (isPaid) {
+    return { label: 'Received (staff verified)', textClass: 'text-green-600' };
+  }
+  if (['cancelled', 'canceled'].includes(status)) {
+    return { label: 'Not received — booking cancelled', textClass: 'text-gray-600' };
+  }
+  return {
+    label: 'Unpaid — awaiting staff verification',
+    textClass: 'text-amber-700',
+  };
+}
+
+function getBookingDecision(booking) {
+  const status = String(booking.status || 'pending').toLowerCase();
+  const isPaid = String(booking.payment_status || 'unpaid').toLowerCase() === 'paid';
+  const paymentReviewAction = String(booking.payment_review_action || '').toLowerCase();
+
+  if (paymentReviewAction === 'rejected') {
+    return {
+      label: 'Payment reference rejected',
+      reason: booking.payment_review_reason,
+      nextStep: 'If you believe the transfer succeeded, contact the facility before paying again. Otherwise, choose another slot and submit a new booking.',
+      tone: 'danger',
+    };
+  }
+  if (['cancelled', 'canceled'].includes(status)) {
+    return {
+      label: isPaid ? 'Booking cancelled after payment was received' : booking.booking_rejection_reason ? 'Booking declined' : 'Booking cancelled',
+      reason: booking.booking_rejection_reason,
+      nextStep: isPaid
+        ? 'Contact the facility about a refund before booking again.'
+        : 'Choose another available court or time if you still want to play.',
+      tone: isPaid || booking.booking_rejection_reason ? 'danger' : 'neutral',
+    };
+  }
+  if (['confirmed', 'active'].includes(status)) {
+    if (!isPaid) {
+      return {
+        label: 'Booking confirmation needs payment verification',
+        reason: null,
+        nextStep: 'Contact the facility to verify your payment. The QR pass cannot be used until both the booking and payment are confirmed.',
+        tone: 'pending',
+      };
+    }
+    return {
+      label: 'Booking confirmed',
+      reason: null,
+      nextStep: 'Present your QR pass at the venue.',
+      tone: 'success',
+    };
+  }
+  if (['completed', 'attended'].includes(status)) {
+    return {
+      label: 'Booking completed',
+      reason: null,
+      nextStep: 'This booking is in your past history.',
+      tone: 'neutral',
+    };
+  }
+  if (isPaid) {
+    return {
+      label: 'Payment verified — awaiting facility confirmation',
+      reason: null,
+      nextStep: 'Wait for the facility to confirm your booking. Your QR pass is valid after confirmation.',
+      tone: 'info',
+    };
+  }
+  return {
+    label: 'Awaiting payment verification',
+    reason: null,
+    nextStep: 'An admin must verify your payment reference, then the facility will confirm the booking.',
+    tone: 'pending',
+  };
+}
 
 function MyBookings() {
   const [activeTab, setActiveTab] = useState('upcoming');
@@ -169,6 +261,7 @@ function MyBookings() {
                 </Link>
                 <span className="text-xl font-black tracking-tight text-blue-600">CourtSync</span>
                 <div className="flex items-center space-x-4">
+                    {user?.role === 'player' && <PlayerNotifications darkMode={isDarkMode} />}
                     <button onClick={() => setIsDarkMode(!isDarkMode)} className="p-2 rounded-full hover:bg-gray-200 dark:hover:bg-gray-800 transition">
                         {isDarkMode ? '☀️' : '🌙'}
                     </button>
@@ -203,7 +296,26 @@ function MyBookings() {
             {/* Ticket Feed */}
             <div className="space-y-8">
                 {bookingsToDisplay.length > 0 ? (
-                    bookingsToDisplay.map((booking) => (
+                    bookingsToDisplay.map((booking) => {
+                        const paymentSummary = getPaymentSummary(booking);
+                        const bookingDecision = getBookingDecision(booking);
+                        const paymentIsVerified = String(booking.payment_status || '').toLowerCase() === 'paid';
+                        const bookingStatus = String(booking.status || 'pending').toLowerCase();
+                        const bookingStatusLabel = bookingStatus === 'pending' && paymentIsVerified
+                            ? 'Awaiting confirmation'
+                            : ['confirmed', 'active'].includes(bookingStatus) && !paymentIsVerified
+                                ? 'Payment unverified'
+                                : booking.status;
+                        const decisionToneClass = bookingDecision.tone === 'success'
+                            ? 'text-green-700'
+                            : bookingDecision.tone === 'danger'
+                                ? 'text-red-700'
+                                : bookingDecision.tone === 'info'
+                                    ? 'text-blue-700'
+                                    : bookingDecision.tone === 'pending'
+                                        ? 'text-amber-700'
+                                        : 'text-gray-700';
+                        return (
                         <div key={booking.booking_id} className={`rounded-[2rem] border shadow-lg overflow-hidden flex flex-col md:flex-row relative group transition-shadow duration-300 ${isDarkMode ? 'bg-gray-800 border-gray-700 hover:shadow-2xl hover:shadow-blue-900/20' : 'bg-white border-gray-200 hover:shadow-2xl'}`}>
                             
                             {/* Left Side: Venue Info */}
@@ -214,10 +326,11 @@ function MyBookings() {
                                             Court Booking
                                         </span>
                                         <span className={`px-3 py-1 font-black text-[10px] uppercase tracking-widest rounded-md flex items-center gap-1 ${
-                                            booking.status === 'confirmed' ? 'bg-green-100 text-green-700' : 
-                                            booking.status === 'cancelled' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-600'
+                                            ['confirmed', 'active'].includes(bookingStatus) && paymentIsVerified ? 'bg-green-100 text-green-700' :
+                                            ['cancelled', 'canceled'].includes(bookingStatus) ? 'bg-red-100 text-red-700' :
+                                            paymentIsVerified ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'
                                         }`}>
-                                            <CheckCircle2 className="w-3 h-3" /> {booking.status}
+                                            <CheckCircle2 className="w-3 h-3" /> {bookingStatusLabel}
                                         </span>
                                     </div>
 
@@ -240,8 +353,8 @@ function MyBookings() {
                                     <div className={`mt-4 p-4 rounded-2xl border ${isDarkMode ? 'bg-gray-700/50 border-gray-600' : 'bg-amber-50 border-amber-100'}`}>
                                         <div className="flex items-center justify-between gap-3">
                                             <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Manual payment status</p>
-                                            <span className={`text-xs font-black uppercase ${booking.payment_status === 'paid' ? 'text-green-600' : 'text-amber-700'}`}>
-                                                {booking.payment_status === 'paid' ? 'Received (staff verified)' : 'Unpaid — awaiting staff verification'}
+                                            <span className={`text-xs font-black uppercase ${paymentSummary.textClass}`}>
+                                                {paymentSummary.label}
                                             </span>
                                         </div>
                                         {booking.payment_method && (
@@ -250,6 +363,21 @@ function MyBookings() {
                                             </p>
                                         )}
                                         <p className="text-xs text-gray-500 mt-1">CourtSync does not process or verify payments automatically.</p>
+                                    </div>
+
+                                    <div className={`mt-4 rounded-2xl border p-4 ${isDarkMode ? 'border-gray-600 bg-gray-700/50' : 'border-gray-100 bg-gray-50'}`}>
+                                        <p className="text-xs font-bold uppercase tracking-wider text-gray-500">Booking decision</p>
+                                        <p className={`mt-1 font-black ${isDarkMode && bookingDecision.tone === 'success' ? 'text-green-300' : isDarkMode && bookingDecision.tone === 'danger' ? 'text-red-300' : isDarkMode && bookingDecision.tone === 'info' ? 'text-blue-300' : isDarkMode && bookingDecision.tone === 'pending' ? 'text-amber-300' : decisionToneClass}`}>
+                                            {bookingDecision.label}
+                                        </p>
+                                        {bookingDecision.reason && (
+                                            <p className={`mt-2 text-sm ${isDarkMode ? 'text-gray-200' : 'text-gray-700'}`}>
+                                                <span className="font-bold">Reason: </span>{bookingDecision.reason}
+                                            </p>
+                                        )}
+                                        <p className={`mt-2 text-xs leading-relaxed ${isDarkMode ? 'text-gray-300' : 'text-gray-600'}`}>
+                                            <span className="font-bold">Next step: </span>{bookingDecision.nextStep}
+                                        </p>
                                     </div>
 
                                     <div className="flex gap-2 mt-6">
@@ -292,7 +420,7 @@ function MyBookings() {
                                         Print PDF Ticket
                                     </button>
                                     
-                                    {booking.status === 'pending' && canCancelBooking(booking.date, booking.start_time) && (
+                                    {booking.status === 'pending' && !paymentIsVerified && canCancelBooking(booking.date, booking.start_time) && (
                                         <button
                                             onClick={() => handleCancel(booking.booking_id)}
                                             className="w-full bg-red-900/50 text-red-300 hover:bg-red-800 hover:text-white font-bold py-2.5 rounded-xl transition text-sm border border-red-800"
@@ -300,15 +428,21 @@ function MyBookings() {
                                             Cancel Booking
                                         </button>
                                     )}
-                                    {booking.status === 'pending' && !canCancelBooking(booking.date, booking.start_time) && (
+                                    {booking.status === 'pending' && !paymentIsVerified && !canCancelBooking(booking.date, booking.start_time) && (
                                         <div className="w-full mt-2 py-2 text-center rounded-lg text-xs font-bold bg-gray-800 text-gray-500 border border-gray-700">
                                             🔒 Under 24h (Locked)
+                                        </div>
+                                    )}
+                                    {booking.status === 'pending' && paymentIsVerified && (
+                                        <div className="w-full mt-2 py-2 text-center rounded-lg border border-blue-800 bg-blue-900/30 text-xs font-bold text-blue-300">
+                                            Payment verified. In-app cancellation is disabled until refunds are supported.
                                         </div>
                                     )}
                                 </div>
                             </div>
                         </div>
-                    ))
+                    );
+                    })
                 ) : (
                     <div className={`py-20 text-center rounded-[2rem] border shadow-sm ${isDarkMode ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
                         <AlertCircle className="w-12 h-12 text-gray-300 mx-auto mb-4" />

@@ -39,11 +39,41 @@ CREATE TABLE `bookings` (
   `payment_status` enum('unpaid','paid') DEFAULT 'unpaid',
   `payment_method` varchar(20) DEFAULT NULL,
   `payment_reference` varchar(32) DEFAULT NULL,
+  `booking_rejection_reason` varchar(500) DEFAULT NULL,
   `user_name` varchar(100) DEFAULT NULL,
   `court_name` varchar(100) DEFAULT NULL,
   `booking_date` date DEFAULT NULL,
   `qr_code` varchar(255) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Table structure for table `payment_review_audit`
+--
+
+CREATE TABLE `payment_review_audit` (
+  `review_id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `booking_id` int(11) NOT NULL,
+  `reviewer_user_id` int(11) NOT NULL,
+  `reviewer_name` varchar(100) NOT NULL,
+  `action` enum('approved','rejected') NOT NULL,
+  `payment_reference` varchar(32) NOT NULL,
+  `payment_method` varchar(20) DEFAULT NULL,
+  `amount` decimal(10,2) NOT NULL,
+  `player_name` varchar(100) NOT NULL,
+  `court_name` varchar(100) NOT NULL,
+  `booking_date` date NOT NULL,
+  `start_time` time NOT NULL,
+  `end_time` time NOT NULL,
+  `booking_status_before` varchar(50) DEFAULT NULL,
+  `booking_status_after` varchar(50) DEFAULT NULL,
+  `payment_status_before` varchar(20) NOT NULL,
+  `payment_status_after` varchar(20) NOT NULL,
+  `reason` varchar(500) DEFAULT NULL,
+  `reviewed_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`review_id`),
+  KEY `idx_payment_review_booking` (`booking_id`),
+  KEY `idx_payment_review_reviewed_at` (`reviewed_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --
@@ -226,6 +256,24 @@ CREATE TABLE `users` (
   `emergency_contact_name` varchar(100) DEFAULT '',
   `emergency_contact_phone` varchar(20) DEFAULT '',
   `medical_notes` text DEFAULT ''
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+--
+-- Table structure for table `player_notifications`
+--
+
+CREATE TABLE `player_notifications` (
+  `notification_id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `booking_id` int(11) DEFAULT NULL,
+  `type` varchar(40) NOT NULL,
+  `title` varchar(120) NOT NULL,
+  `message` text NOT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `read_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`notification_id`),
+  KEY `idx_player_notifications_user_created` (`user_id`,`created_at`),
+  KEY `idx_player_notifications_user_read` (`user_id`,`read_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --

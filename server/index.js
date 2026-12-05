@@ -124,6 +124,124 @@ function parseAmount(value) {
   return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
+async function createPlayerNotification(connection, { userId, bookingId, type, title, message }) {
+  await connection.execute(
+    `INSERT INTO player_notifications (user_id, booking_id, type, title, message)
+     VALUES (?, ?, ?, ?, ?)`,
+    [userId, bookingId, type, title, message],
+  );
+}
+
+async function recordPaymentReview({ bookingId, reviewer, action, reason = null }) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [bookings] = await connection.execute(
+      `SELECT b.booking_id, b.user_id, b.date, b.start_time, b.end_time, b.amount, b.status,
+              b.payment_status, b.payment_method, b.payment_reference,
+              COALESCE(u.name, b.user_name, 'Unknown player') AS player_name,
+              COALESCE(c.name, b.court_name, 'Venue unavailable') AS court_name
+       FROM bookings b
+       LEFT JOIN users u ON u.user_id = b.user_id
+       LEFT JOIN courts c ON c.court_id = b.court_id
+       WHERE b.booking_id = ? FOR UPDATE`,
+      [bookingId],
+    );
+    const booking = bookings[0];
+    if (!booking) {
+      await connection.rollback();
+      return { error: 'Booking not found.', status: 404 };
+    }
+
+    const bookingStatus = String(booking.status || 'pending').toLowerCase();
+    if (['cancelled', 'canceled'].includes(bookingStatus)) {
+      await connection.rollback();
+      return { error: 'Payment cannot be reviewed for a cancelled booking.', status: 409 };
+    }
+    const paymentStatusBefore = String(booking.payment_status || 'unpaid').toLowerCase();
+    if (paymentStatusBefore !== 'unpaid') {
+      await connection.rollback();
+      return { error: 'This payment has already been reviewed.', status: 409 };
+    }
+    if (!booking.payment_reference) {
+      await connection.rollback();
+      return { error: 'This booking has no payment reference to verify.', status: 409 };
+    }
+
+    const [existingReviews] = await connection.execute(
+      'SELECT review_id FROM payment_review_audit WHERE booking_id = ? LIMIT 1',
+      [bookingId],
+    );
+    if (existingReviews.length) {
+      await connection.rollback();
+      return { error: 'This payment has already been reviewed.', status: 409 };
+    }
+
+    const paymentStatusAfter = action === 'approved' ? 'paid' : paymentStatusBefore;
+    const bookingStatusAfter = action === 'rejected' ? 'cancelled' : booking.status;
+    if (action === 'approved') {
+      await connection.execute(
+        "UPDATE bookings SET payment_status = 'paid' WHERE booking_id = ?",
+        [bookingId],
+      );
+    } else {
+      await connection.execute(
+        "UPDATE bookings SET status = 'cancelled' WHERE booking_id = ?",
+        [bookingId],
+      );
+      await connection.execute(
+        "UPDATE public_games SET status = 'Closed' WHERE booking_id = ?",
+        [bookingId],
+      );
+    }
+
+    await connection.execute(
+      `INSERT INTO payment_review_audit
+        (booking_id, reviewer_user_id, reviewer_name, action, payment_reference,
+         payment_method, amount, player_name, court_name, booking_date, start_time, end_time,
+         booking_status_before, booking_status_after, payment_status_before, payment_status_after, reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        booking.booking_id,
+        reviewer.id,
+        reviewer.name || 'Admin',
+        action,
+        booking.payment_reference,
+        booking.payment_method,
+        booking.amount,
+        booking.player_name,
+        booking.court_name,
+        booking.date,
+        booking.start_time,
+        booking.end_time,
+        booking.status,
+        bookingStatusAfter,
+        paymentStatusBefore,
+        paymentStatusAfter,
+        reason,
+      ],
+    );
+
+    await createPlayerNotification(connection, {
+      userId: booking.user_id,
+      bookingId,
+      type: action === 'approved' ? 'payment_verified' : 'payment_rejected',
+      title: action === 'approved' ? 'Payment verified' : 'Payment reference rejected',
+      message: action === 'approved'
+        ? `Your payment for ${booking.court_name} on ${booking.date} was verified. The facility still needs to confirm your booking.`
+        : `Your payment reference for ${booking.court_name} on ${booking.date} was rejected, and the booking was cancelled. Reason: ${reason}`,
+    });
+
+    await connection.commit();
+    return { bookingId, action, paymentStatus: paymentStatusAfter, bookingStatus: bookingStatusAfter };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
 function formatTime12(value) {
   if (!value) return null;
   const [hours, minutes] = String(value).split(':').map(Number);
@@ -594,7 +712,7 @@ app.post('/api/book_court', requireAuth, asyncRoute(async (req, res) => {
     await connection.commit();
     return res.status(201).json({
       status: 'success',
-      message: 'Booking request saved. Your payment method and reference were submitted for staff review. CourtSync does not process or verify payments; this booking remains unpaid until an admin confirms receipt.',
+      message: 'Booking request saved. An admin must verify your payment reference first, then the facility must confirm your booking. CourtSync does not process or verify payments automatically.',
       booking_id: insert.insertId,
       payment_status: 'unpaid',
     });
@@ -610,32 +728,108 @@ app.get('/api/get_user_bookings', requireAuth, asyncRoute(async (req, res) => {
   const now = manilaDateTime();
   await pool.execute(
     `UPDATE bookings SET status = 'completed'
-     WHERE COALESCE(LOWER(status), 'pending') IN ('pending', 'active', 'confirmed', 'attended')
+     WHERE COALESCE(LOWER(status), 'pending') IN ('active', 'confirmed', 'attended')
+       AND COALESCE(LOWER(payment_status), 'unpaid') = 'paid'
        AND (date < ? OR (date = ? AND end_time <= ?))`,
     [now.date, now.date, now.time],
   );
   const [rows] = await pool.execute(
-    `SELECT b.*, c.name AS court_name, c.location, c.sport_type, u.name AS user_name
+    `SELECT b.*, c.name AS court_name, c.location, c.sport_type, u.name AS user_name,
+            pra.action AS payment_review_action, pra.reason AS payment_review_reason,
+            pra.reviewed_at AS payment_reviewed_at
      FROM bookings b
      LEFT JOIN courts c ON c.court_id = b.court_id
      LEFT JOIN users u ON u.user_id = b.user_id
+     LEFT JOIN payment_review_audit pra ON pra.review_id = (
+       SELECT MAX(review_id) FROM payment_review_audit WHERE booking_id = b.booking_id
+     )
      WHERE b.user_id = ? ORDER BY b.date DESC, b.start_time DESC`,
     [req.user.id],
   );
   return res.json(rows);
 }));
 
+app.get('/api/get_player_notifications', requireAuth, allowRoles('player'), asyncRoute(async (req, res) => {
+  const [notifications] = await pool.execute(
+    `SELECT notification_id, booking_id, type, title, message, created_at, read_at
+     FROM player_notifications
+     WHERE user_id = ?
+     ORDER BY created_at DESC, notification_id DESC
+     LIMIT 20`,
+    [req.user.id],
+  );
+  const [[counts]] = await pool.execute(
+    'SELECT COUNT(*) AS unread_count FROM player_notifications WHERE user_id = ? AND read_at IS NULL',
+    [req.user.id],
+  );
+  return res.json({
+    status: 'success',
+    notifications,
+    unread_count: Number(counts.unread_count || 0),
+  });
+}));
+
+app.post('/api/mark_player_notifications_read', requireAuth, allowRoles('player'), asyncRoute(async (req, res) => {
+  const hasNotificationId = req.body?.notification_id !== undefined && req.body?.notification_id !== null;
+  const notificationId = hasNotificationId ? parsePositiveId(req.body.notification_id) : null;
+  if (hasNotificationId && !notificationId) return sendError(res, 'A valid notification ID is required.');
+
+  if (notificationId) {
+    await pool.execute(
+      `UPDATE player_notifications SET read_at = CURRENT_TIMESTAMP
+       WHERE notification_id = ? AND user_id = ? AND read_at IS NULL`,
+      [notificationId, req.user.id],
+    );
+  } else {
+    await pool.execute(
+      `UPDATE player_notifications SET read_at = CURRENT_TIMESTAMP
+       WHERE user_id = ? AND read_at IS NULL`,
+      [req.user.id],
+    );
+  }
+  return res.json({ status: 'success' });
+}));
+
 app.post('/api/cancel_booking', requireAuth, asyncRoute(async (req, res) => {
   const bookingId = parsePositiveId(req.body?.booking_id);
   if (!bookingId) return sendError(res, 'Booking ID is missing.');
-  const [result] = await pool.execute(
-    `UPDATE bookings SET status = 'cancelled'
-     WHERE booking_id = ? AND user_id = ? AND LOWER(status) IN ('pending', 'confirmed', 'active')`,
-    [bookingId, req.user.id],
-  );
-  if (!result.affectedRows) return sendError(res, 'Booking not found or can no longer be cancelled.', 404);
-  await pool.execute("UPDATE public_games SET status = 'Closed' WHERE booking_id = ?", [bookingId]);
-  return res.json({ status: 'success', message: 'Booking cancelled successfully.' });
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [bookings] = await connection.execute(
+      'SELECT status, payment_status FROM bookings WHERE booking_id = ? AND user_id = ? FOR UPDATE',
+      [bookingId, req.user.id],
+    );
+    if (!bookings[0]) {
+      await connection.rollback();
+      return sendError(res, 'Booking not found.', 404);
+    }
+
+    if (String(bookings[0].payment_status || 'unpaid').toLowerCase() === 'paid') {
+      await connection.rollback();
+      return sendError(res, 'Payment has been verified. This booking cannot be cancelled until a refund workflow is available.', 409);
+    }
+    if (!['pending', 'confirmed', 'active'].includes(String(bookings[0].status || '').toLowerCase())) {
+      await connection.rollback();
+      return sendError(res, 'This booking can no longer be cancelled.', 409);
+    }
+
+    await connection.execute(
+      "UPDATE bookings SET status = 'cancelled' WHERE booking_id = ?",
+      [bookingId],
+    );
+    await connection.execute(
+      "UPDATE public_games SET status = 'Closed' WHERE booking_id = ?",
+      [bookingId],
+    );
+    await connection.commit();
+    return res.json({ status: 'success', message: 'Booking cancelled successfully.' });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }));
 
 app.post('/api/update_booking_status', requireAuth, allowRoles('admin', 'owner'), asyncRoute(async (req, res) => {
@@ -644,60 +838,171 @@ app.post('/api/update_booking_status', requireAuth, allowRoles('admin', 'owner')
   if (!bookingId || !['confirmed', 'cancelled'].includes(status)) {
     return sendError(res, 'A valid booking and status are required.');
   }
-  const [bookings] = await pool.execute(
-    'SELECT court_id FROM bookings WHERE booking_id = ? LIMIT 1',
-    [bookingId],
-  );
-  if (!bookings[0]) return sendError(res, 'Booking not found.', 404);
-  const court = await getCourtForUser(pool, bookings[0].court_id, req.user);
-  if (court === false) return sendError(res, 'You do not have permission to update this booking.', 403);
-  if (!court) return sendError(res, 'Court not found.', 404);
-
-  const [result] = await pool.execute(
-    `UPDATE bookings SET status = ? WHERE booking_id = ?
-     AND COALESCE(LOWER(status), 'pending') = 'pending'`,
-    [status, bookingId],
-  );
-  if (!result.affectedRows) return sendError(res, 'This booking has already been reviewed.', 409);
-  if (status === 'cancelled') {
-    await pool.execute("UPDATE public_games SET status = 'Closed' WHERE booking_id = ?", [bookingId]);
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (status === 'cancelled' && (!reason || reason.length > 500)) {
+    return sendError(res, 'A decline reason of 1 to 500 characters is required.');
   }
-  return res.json({ status: 'success', message: 'Booking updated successfully.' });
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [bookings] = await connection.execute(
+      'SELECT court_id, user_id, date, start_time, status, payment_status FROM bookings WHERE booking_id = ? FOR UPDATE',
+      [bookingId],
+    );
+    if (!bookings[0]) {
+      await connection.rollback();
+      return sendError(res, 'Booking not found.', 404);
+    }
+    const court = await getCourtForUser(connection, bookings[0].court_id, req.user);
+    if (court === false) {
+      await connection.rollback();
+      return sendError(res, 'You do not have permission to update this booking.', 403);
+    }
+    if (!court) {
+      await connection.rollback();
+      return sendError(res, 'Court not found.', 404);
+    }
+    if (String(bookings[0].status || 'pending').toLowerCase() !== 'pending') {
+      await connection.rollback();
+      return sendError(res, 'This booking has already been reviewed.', 409);
+    }
+
+    const isPaid = String(bookings[0].payment_status || 'unpaid').toLowerCase() === 'paid';
+    if (status === 'confirmed' && !isPaid) {
+      await connection.rollback();
+      return sendError(res, 'Payment must be verified before this booking can be confirmed.', 409);
+    }
+    if (status === 'cancelled' && isPaid) {
+      await connection.rollback();
+      return sendError(res, 'Payment has been verified. This booking cannot be cancelled until a refund workflow is available.', 409);
+    }
+
+    await connection.execute(
+      'UPDATE bookings SET status = ?, booking_rejection_reason = ? WHERE booking_id = ?',
+      [status, status === 'cancelled' ? reason : null, bookingId],
+    );
+    if (status === 'cancelled') {
+      await connection.execute(
+        "UPDATE public_games SET status = 'Closed' WHERE booking_id = ?",
+        [bookingId],
+      );
+    }
+    await createPlayerNotification(connection, {
+      userId: bookings[0].user_id,
+      bookingId,
+      type: status === 'confirmed' ? 'booking_confirmed' : 'booking_rejected',
+      title: status === 'confirmed' ? 'Booking confirmed' : 'Booking request declined',
+      message: status === 'confirmed'
+        ? `Your booking at ${court.name} on ${bookings[0].date} at ${formatTime12(bookings[0].start_time)} is confirmed.`
+        : `Your booking request at ${court.name} on ${bookings[0].date} was declined. Reason: ${reason}`,
+    });
+    await connection.commit();
+    return res.json({ status: 'success', message: 'Booking updated successfully.' });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.get('/api/get_payment_review_queue', requireAuth, allowRoles('admin'), asyncRoute(async (_req, res) => {
+  const [pending] = await pool.execute(
+    `SELECT b.booking_id, b.date AS booking_date, b.start_time, b.end_time, b.amount,
+            b.status AS booking_status, b.payment_method, b.payment_reference, b.created_at,
+            COALESCE(u.name, b.user_name, 'Unknown player') AS player_name,
+            COALESCE(c.name, b.court_name, 'Venue unavailable') AS court_name
+     FROM bookings b
+     LEFT JOIN users u ON u.user_id = b.user_id
+     LEFT JOIN courts c ON c.court_id = b.court_id
+     WHERE COALESCE(b.payment_status, 'unpaid') = 'unpaid'
+       AND b.payment_reference IS NOT NULL AND b.payment_reference <> ''
+       AND COALESCE(LOWER(b.status), 'pending') NOT IN ('cancelled', 'canceled')
+       AND NOT EXISTS (
+         SELECT 1 FROM payment_review_audit pra WHERE pra.booking_id = b.booking_id
+       )
+     ORDER BY b.created_at ASC LIMIT 100`,
+  );
+  const [history] = await pool.execute(
+    `SELECT review_id, booking_id, reviewer_name, action, payment_reference, payment_method,
+            amount, player_name, court_name, booking_date, start_time, end_time,
+            booking_status_before, booking_status_after, payment_status_before,
+            payment_status_after, reason, reviewed_at
+     FROM payment_review_audit
+     ORDER BY reviewed_at DESC LIMIT 100`,
+  );
+  return res.json({ status: 'success', pending, history });
+}));
+
+app.post('/api/review_booking_payment', requireAuth, allowRoles('admin'), asyncRoute(async (req, res) => {
+  const bookingId = parsePositiveId(req.body?.booking_id);
+  if (!bookingId) return sendError(res, 'A valid booking ID is required.');
+
+  const action = String(req.body?.action || '');
+  if (!['approved', 'rejected'].includes(action)) {
+    return sendError(res, 'Choose whether to approve or reject this payment.');
+  }
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (action === 'rejected' && (!reason || reason.length > 500)) {
+    return sendError(res, 'A rejection reason of 1 to 500 characters is required.');
+  }
+
+  const result = await recordPaymentReview({
+    bookingId,
+    reviewer: req.user,
+    action,
+    reason: action === 'rejected' ? reason : null,
+  });
+  if (result.error) return sendError(res, result.error, result.status);
+  return res.json({
+    status: 'success',
+    message: action === 'approved'
+      ? 'Payment marked as received after review.'
+      : 'Payment rejected and booking cancelled to release the time slot.',
+    data: result,
+  });
 }));
 
 app.post('/api/confirm_booking_payment', requireAuth, allowRoles('admin'), asyncRoute(async (req, res) => {
   const bookingId = parsePositiveId(req.body?.booking_id);
   if (!bookingId) return sendError(res, 'A valid booking ID is required.');
 
-  const [result] = await pool.execute(
-    `UPDATE bookings SET payment_status = 'paid'
-     WHERE booking_id = ? AND payment_status = 'unpaid'
-       AND payment_reference IS NOT NULL AND payment_reference <> ''
-       AND COALESCE(LOWER(status), 'pending') NOT IN ('cancelled', 'canceled')`,
-    [bookingId],
-  );
-  if (result.affectedRows) {
-    return res.json({
-      status: 'success',
-      message: 'Payment marked as received. Confirm only after verifying the transaction outside CourtSync.',
-    });
-  }
-
-  const [rows] = await pool.execute(
-    'SELECT payment_status, payment_reference, status FROM bookings WHERE booking_id = ? LIMIT 1',
-    [bookingId],
-  );
-  if (!rows[0]) return sendError(res, 'Booking not found.', 404);
-  if (['cancelled', 'canceled'].includes(String(rows[0].status).toLowerCase())) {
-    return sendError(res, 'Payment cannot be confirmed for a cancelled booking.', 409);
-  }
-  if (rows[0].payment_status === 'paid') return sendError(res, 'Payment is already marked as received.', 409);
-  return sendError(res, 'This booking has no payment reference to verify.', 409);
+  const result = await recordPaymentReview({
+    bookingId,
+    reviewer: req.user,
+    action: 'approved',
+  });
+  if (result.error) return sendError(res, result.error, result.status);
+  return res.json({
+    status: 'success',
+    message: 'Payment marked as received. Confirm only after verifying the transaction outside CourtSync.',
+  });
 }));
 
 app.get('/api/get_admin_stats', requireAuth, allowRoles('admin'), asyncRoute(async (_req, res) => {
   const [[counts]] = await pool.query(
-    "SELECT COUNT(*) AS total_bookings, COALESCE(SUM(IF(payment_status = 'paid', amount, 0)), 0) AS total_revenue FROM bookings",
+    `SELECT COUNT(*) AS total_bookings,
+            COALESCE(SUM(IF(payment_status = 'paid', amount, 0)), 0) AS total_revenue,
+            COALESCE(SUM(IF(payment_status = 'paid' AND date = CURRENT_DATE(), amount, 0)), 0) AS today_revenue,
+            COALESCE(SUM(IF(LOWER(status) IN ('pending', 'confirmed') AND date >= CURRENT_DATE(), 1, 0)), 0) AS active_bookings
+     FROM bookings`,
+  );
+  const [[players]] = await pool.query(
+    "SELECT COUNT(*) AS total_players FROM users WHERE role = 'player'",
+  );
+  const [[courts]] = await pool.query(
+    `SELECT COUNT(*) AS idle_courts
+     FROM courts c
+     WHERE LOWER(COALESCE(c.status, 'active')) <> 'maintenance'
+       AND NOT EXISTS (
+         SELECT 1
+         FROM bookings b
+         WHERE b.court_id = c.court_id
+           AND b.date = CURRENT_DATE()
+           AND LOWER(b.status) IN ('pending', 'confirmed')
+           AND b.start_time <= CURRENT_TIME()
+           AND ADDTIME(b.start_time, '01:00:00') > CURRENT_TIME()
+       )`,
   );
   const [[peak]] = await pool.query(
     'SELECT start_time, COUNT(*) AS popularity FROM bookings GROUP BY start_time ORDER BY popularity DESC LIMIT 1',
@@ -714,9 +1019,55 @@ app.get('/api/get_admin_stats', requireAuth, allowRoles('admin'), asyncRoute(asy
   return res.json({
     total_bookings: counts.total_bookings,
     total_revenue: counts.total_revenue,
+    today_revenue: counts.today_revenue,
+    active_bookings: counts.active_bookings,
+    total_players: players.total_players,
+    idle_courts: courts.idle_courts,
     peak_hour: peak?.start_time ? formatTime12(peak.start_time) : 'Not enough data',
     recent_bookings: recent,
   });
+}));
+
+app.get('/api/get_revenue_report', requireAuth, allowRoles('admin', 'owner'), asyncRoute(async (req, res) => {
+  const period = String(req.query.period || 'week').toLowerCase();
+  const periodDays = period === 'week' ? 7 : period === 'month' ? 30 : null;
+  if (!periodDays) return sendError(res, 'Choose a weekly or monthly report period.');
+
+  const ownerFilter = req.user.role === 'owner' ? 'AND c.owner_id = ?' : '';
+  const parameters = req.user.role === 'owner' ? [req.user.id] : [];
+  const [daily] = await pool.execute(
+    `SELECT DATE_FORMAT(b.date, '%Y-%m-%d') AS report_date,
+            COALESCE(SUM(IF(LOWER(COALESCE(b.payment_status, 'unpaid')) = 'paid', b.amount, 0)), 0) AS collected_revenue,
+            COALESCE(SUM(IF(
+              LOWER(COALESCE(b.payment_status, 'unpaid')) <> 'paid'
+              AND LOWER(COALESCE(b.status, 'pending')) NOT IN ('cancelled', 'canceled'),
+              b.amount,
+              0
+            )), 0) AS pending_revenue,
+            COUNT(*) AS booking_count,
+            COALESCE(SUM(IF(LOWER(COALESCE(b.payment_status, 'unpaid')) = 'paid', 1, 0)), 0) AS paid_bookings
+     FROM bookings b
+     LEFT JOIN courts c ON c.court_id = b.court_id
+     WHERE b.date >= DATE_SUB(CURRENT_DATE(), INTERVAL ${periodDays - 1} DAY)
+       AND b.date <= CURRENT_DATE()
+       ${ownerFilter}
+     GROUP BY DATE(b.date)
+     ORDER BY DATE(b.date) ASC`,
+    parameters,
+  );
+  const totals = daily.reduce((summary, row) => ({
+    collected_revenue: summary.collected_revenue + Number(row.collected_revenue || 0),
+    pending_revenue: summary.pending_revenue + Number(row.pending_revenue || 0),
+    booking_count: summary.booking_count + Number(row.booking_count || 0),
+    paid_bookings: summary.paid_bookings + Number(row.paid_bookings || 0),
+  }), {
+    collected_revenue: 0,
+    pending_revenue: 0,
+    booking_count: 0,
+    paid_bookings: 0,
+  });
+
+  return res.json({ status: 'success', period, totals, daily });
 }));
 
 app.get('/api/get_stats', asyncRoute(async (_req, res) => {
@@ -1000,7 +1351,7 @@ app.post('/api/scan_ticket', requireAuth, allowRoles('owner', 'admin'), asyncRou
   const qrCode = String(req.body?.qr_code || '').trim();
   if (!qrCode) return sendError(res, 'No QR code provided.');
   const [rows] = await pool.execute(
-    `SELECT b.booking_id, b.status, b.date, b.start_time, b.end_time, b.qr_code,
+    `SELECT b.booking_id, b.status, b.payment_status, b.date, b.start_time, b.end_time, b.qr_code,
             u.name AS player, c.name AS court, c.sport_type AS sport
      FROM bookings b
      LEFT JOIN users u ON u.user_id = b.user_id
@@ -1013,7 +1364,15 @@ app.post('/api/scan_ticket', requireAuth, allowRoles('owner', 'admin'), asyncRou
   const status = String(booking.status).toLowerCase();
   if (['attended', 'completed'].includes(status)) return sendError(res, 'Ticket has already been used.');
   if (['cancelled', 'canceled'].includes(status)) return sendError(res, 'This ticket was cancelled.');
-  await pool.execute("UPDATE bookings SET status = 'attended' WHERE booking_id = ?", [booking.booking_id]);
+  if (!['confirmed', 'active'].includes(status) || String(booking.payment_status).toLowerCase() !== 'paid') {
+    return sendError(res, 'This ticket is valid only after the booking is confirmed and payment is verified.', 409);
+  }
+  const [update] = await pool.execute(
+    `UPDATE bookings SET status = 'attended'
+     WHERE booking_id = ? AND LOWER(status) IN ('confirmed', 'active') AND LOWER(payment_status) = 'paid'`,
+    [booking.booking_id],
+  );
+  if (!update.affectedRows) return sendError(res, 'This ticket is no longer valid for check-in.', 409);
   return res.json({
     status: 'success',
     message: 'Valid! Player checked in.',
@@ -1041,11 +1400,60 @@ app.use((error, _req, res, _next) => {
 export async function startServer() {
   try {
     await pool.query('SELECT 1');
+    await pool.query(
+      `CREATE TABLE IF NOT EXISTS payment_review_audit (
+        review_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        booking_id INT NOT NULL,
+        reviewer_user_id INT NOT NULL,
+        reviewer_name VARCHAR(100) NOT NULL,
+        action ENUM('approved', 'rejected') NOT NULL,
+        payment_reference VARCHAR(32) NOT NULL,
+        payment_method VARCHAR(20) DEFAULT NULL,
+        amount DECIMAL(10,2) NOT NULL,
+        player_name VARCHAR(100) NOT NULL,
+        court_name VARCHAR(100) NOT NULL,
+        booking_date DATE NOT NULL,
+        start_time TIME NOT NULL,
+        end_time TIME NOT NULL,
+        booking_status_before VARCHAR(50) DEFAULT NULL,
+        booking_status_after VARCHAR(50) DEFAULT NULL,
+        payment_status_before VARCHAR(20) NOT NULL,
+        payment_status_after VARCHAR(20) NOT NULL,
+        reason VARCHAR(500) DEFAULT NULL,
+        reviewed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (review_id),
+        KEY idx_payment_review_booking (booking_id),
+        KEY idx_payment_review_reviewed_at (reviewed_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`,
+    );
+    await pool.query(
+      `CREATE TABLE IF NOT EXISTS player_notifications (
+        notification_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        user_id INT NOT NULL,
+        booking_id INT DEFAULT NULL,
+        type VARCHAR(40) NOT NULL,
+        title VARCHAR(120) NOT NULL,
+        message TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        read_at DATETIME DEFAULT NULL,
+        PRIMARY KEY (notification_id),
+        KEY idx_player_notifications_user_created (user_id, created_at),
+        KEY idx_player_notifications_user_read (user_id, read_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`,
+    );
+    const [bookingColumns] = await pool.query(
+      "SHOW COLUMNS FROM bookings LIKE 'booking_rejection_reason'",
+    );
+    if (!bookingColumns.length) {
+      await pool.query(
+        'ALTER TABLE bookings ADD COLUMN booking_rejection_reason VARCHAR(500) DEFAULT NULL',
+      );
+    }
     app.listen(port, () => {
       console.log(`CourtSync Node API listening on http://localhost:${port}`);
     });
   } catch (error) {
-    console.error('Could not connect to MySQL:', error.message);
+    console.error('Could not connect to or initialize MySQL:', error.message);
     process.exit(1);
   }
 }

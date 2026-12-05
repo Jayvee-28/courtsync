@@ -36,9 +36,9 @@ export default function CustomerSupport() {
     }, [chatMessages, isChatResponding]);
 
     const faqs = [
-        { q: "How do I cancel a booking?", a: "Open My Bookings and use the cancel option when it is available. CourtSync changes the booking status but does not issue refunds automatically. Contact the venue or submit a support ticket about refunds." },
+        { q: "How do I cancel a booking?", a: "Open My Bookings and use the cancel option when it is available. In-app cancellation is disabled after payment is verified because CourtSync does not process refunds. Contact the venue about a refund." },
         { q: "How does a public squad lobby work?", a: "Enable Public Match when creating a booking to let other signed-in players join after the host booking is confirmed and marked paid. Any player split is an estimate; payment is arranged directly with the host." },
-        { q: "How are GCash or Maya payments handled?", a: "CourtSync records your selected payment method and reference number but does not charge or verify a transfer. Staff must verify the payment; the booking stays unpaid until an admin marks it received." },
+        { q: "How are GCash or Maya payments handled?", a: "CourtSync records your selected payment method and reference number but does not charge or verify a transfer. An admin must verify the payment, then the facility must confirm the booking." },
         { q: "What happens if a court is unplayable?", a: "Submit a support ticket using the form below or call 09924680736 for an urgent court issue. The team will review it; refunds are not automatic." }
     ];
 

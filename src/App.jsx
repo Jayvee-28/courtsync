@@ -1,4 +1,4 @@
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Navigate, Routes, Route } from 'react-router-dom';
 
 // Import all your pages
 import Home from './pages/Home';
@@ -16,26 +16,45 @@ import About from './pages/About';
 import SquadLobby from './pages/SquadLobby';
 import LobbyDetails from './pages/LobbyDetails';
 
+function FacilityRedirect({ children }) {
+  const user = (() => {
+    try {
+      return JSON.parse(localStorage.getItem('courtsync_user') || 'null');
+    } catch {
+      return null;
+    }
+  })();
+
+  const dashboardPath = user?.role === 'admin'
+    ? '/admin'
+    : user?.role === 'owner'
+      ? '/owner-dashboard'
+      : null;
+
+  return dashboardPath ? <Navigate to={dashboardPath} replace /> : children;
+}
+
 function App() {
   return (
     <Router basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
       <Routes>
         <Route path="/scan" element={<ScanPass />} />
-        <Route path="/" element={<Home />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/my-bookings" element={<MyBookings />} />
+        <Route path="/" element={<FacilityRedirect><Home /></FacilityRedirect>} />
+        <Route path="/find-courts" element={<FacilityRedirect><Home /></FacilityRedirect>} />
+        <Route path="/register" element={<FacilityRedirect><Register /></FacilityRedirect>} />
+        <Route path="/login" element={<FacilityRedirect><Login /></FacilityRedirect>} />
+        <Route path="/my-bookings" element={<FacilityRedirect><MyBookings /></FacilityRedirect>} />
         <Route path="/admin" element={<AdminDashboard />} />
-        <Route path="/profile" element={<Profile />} />
-        <Route path="/map" element={<CourtMap />} />
-        <Route path="/court/:id" element={<CourtDetails />} />
+        <Route path="/profile" element={<FacilityRedirect><Profile /></FacilityRedirect>} />
+        <Route path="/map" element={<FacilityRedirect><CourtMap /></FacilityRedirect>} />
+        <Route path="/court/:id" element={<FacilityRedirect><CourtDetails /></FacilityRedirect>} />
         <Route path="/owner" element={<OwnerDashboard />} />
-        <Route path="/support" element={<CustomerSupport />} />
-        <Route path="/about" element={<About />} />
+        <Route path="/support" element={<FacilityRedirect><CustomerSupport /></FacilityRedirect>} />
+        <Route path="/about" element={<FacilityRedirect><About /></FacilityRedirect>} />
         <Route path="/owner-dashboard" element={<OwnerDashboard />} />
-        <Route path="/lobby" element={<SquadLobby />} />
-        <Route path="/squad-lobby" element={<SquadLobby />} />
-        <Route path="/lobby/:id" element={<LobbyDetails />} />
+        <Route path="/lobby" element={<FacilityRedirect><SquadLobby /></FacilityRedirect>} />
+        <Route path="/squad-lobby" element={<FacilityRedirect><SquadLobby /></FacilityRedirect>} />
+        <Route path="/lobby/:id" element={<FacilityRedirect><LobbyDetails /></FacilityRedirect>} />
       </Routes>
     </Router>
   );
